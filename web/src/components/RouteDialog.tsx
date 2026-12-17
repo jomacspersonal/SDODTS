@@ -23,6 +23,14 @@ function destinationLabel(office: Office): string {
 
 type Mode = 'osds' | 'submit' | 'forward' | 'return'
 
+const LAST_ROUTE_KEY = 'dts:lastRouteTo'
+function getLastRouteTo(): number | null {
+  try { const v = Number(localStorage.getItem(LAST_ROUTE_KEY)); return Number.isFinite(v) && v > 0 ? v : null } catch { return null }
+}
+function setLastRouteTo(id: number) {
+  try { localStorage.setItem(LAST_ROUTE_KEY, String(id)) } catch {}
+}
+
 export default function RouteDialog({
   doc,
   onClose,
@@ -64,6 +72,17 @@ export default function RouteDialog({
   )
   const officeUnits = destinations.filter((office) => office.kind !== 'SCHOOL')
   const schoolUnits = destinations.filter((office) => office.kind === 'SCHOOL')
+
+  const lastRouteTo = getLastRouteTo()
+  const quickPicks = (() => {
+    const picks: Office[] = []
+    const add = (o?: Office | null) => { if (o && !picks.some(p=>p.id===o.id) && o.id !== doc.currentOfficeId) picks.push(o) }
+    add(destinations.find((o) => o.code === 'OSDS'))
+    add(destinations.find((o) => o.code === 'RECORDS'))
+    add(destinations.find((o) => o.id === lastRouteTo))
+    for (const o of officeUnits) { if (picks.length >= 4) break; add(o) }
+    return picks.slice(0, 4)
+  })()
 
   // ACTION SLIP options resolved to real offices (skip anything missing or
   // already sitting with this office). Group heads (AOV, CID Chief, SGOD
@@ -142,6 +161,7 @@ export default function RouteDialog({
       queryClient.invalidateQueries({ queryKey: ['documents'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       queryClient.invalidateQueries({ queryKey: ['document', String(doc.id)] })
+      if (!isSlip && mode !== 'submit' && toOfficeId) setLastRouteTo(Number(toOfficeId))
       const message =
         mode === 'submit'
           ? 'Document submitted to OSDS successfully.'
@@ -353,6 +373,21 @@ export default function RouteDialog({
                   <span className="mb-1 block text-sm font-medium text-slate-700">
                     {destinationLabelText}
                   </span>
+                  {quickPicks.length > 0 && (
+                    <div className="mb-2 flex flex-wrap gap-1.5">
+                      <span className="mr-1 self-center text-xs text-slate-500">Quick pick:</span>
+                      {quickPicks.map((office) => (
+                        <button
+                          key={office.id}
+                          type="button"
+                          onClick={() => setToOfficeId(String(office.id))}
+                          className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${String(office.id) === toOfficeId ? 'border-sky-300 bg-sky-50 text-sky-800' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
+                        >
+                          {office.code}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <select
                     value={toOfficeId}
                     onChange={(event) => setToOfficeId(event.target.value)}

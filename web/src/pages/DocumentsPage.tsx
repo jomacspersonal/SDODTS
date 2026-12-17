@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Archive, CheckCircle2, Inbox, Plus, Search, Send, Trash2 } from 'lucide-react'
+import { Archive, CheckCircle2, Copy, FileText, Inbox, Plus, Search, Send, Trash2 } from 'lucide-react'
 import OfficeBadge from '../components/OfficeBadge'
 import RouteDialog from '../components/RouteDialog'
 import StatusBadge from '../components/StatusBadge'
@@ -20,8 +20,12 @@ function OverdueBadge({ arrivedAt, status, pendingReceipt }: { arrivedAt?: strin
 import { api } from '../lib/api'
 import { useToast } from '../components/ToastProvider'
 import { DOCUMENT_TABS, STATUS_LABELS, type DocumentTab } from '../lib/constants'
-import { fmtDate, fmtMoney } from '../lib/format'
-import type { DocStatus, DocumentListItem, Paginated } from '../lib/types'
+import { fmtDate, fmtDuration, fmtMoney } from '../lib/format'
+import type { DashboardSummary, DocStatus, DocumentListItem, Paginated } from '../lib/types'
+
+async function copyText(text: string) {
+  try { await navigator.clipboard.writeText(text) } catch { /* ignore */ }
+}
 
 const ICON_BUTTON =
   'inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100'
@@ -82,8 +86,24 @@ export default function DocumentsPage() {
   const [input, setInput] = useState(query)
   const [routing, setRouting] = useState<DocumentListItem | null>(null)
   const [confirmAction, setConfirmAction] = useState<{ type: 'complete' | 'archive'; doc: DocumentListItem } | null>(null)
+  const [confirmReceive, setConfirmReceive] = useState<DocumentListItem | null>(null)
+  const [receiveRemarks, setReceiveRemarks] = useState('')
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [confirmBulkReceive, setConfirmBulkReceive] = useState(false)
+  const [bulkRemarks, setBulkRemarks] = useState('')
   const queryClient = useQueryClient()
   const { showToast } = useToast()
+
+  const { data: summary } = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: () => api<DashboardSummary>('/dashboard/summary'),
+  })
+  const tabCounts: Record<DocumentTab, number | undefined> = {
+    incoming: summary?.incoming,
+    current: summary?.current,
+    routed: summary?.routed,
+    completed: summary?.completed,
+  }
 
   const { data: docTypeData } = useQuery({
     queryKey: ['document-types'],
@@ -111,8 +131,25 @@ export default function DocumentsPage() {
   }
 
   const receiveMutation = useMutation({
-    mutationFn: (id: number) => api(`/documents/${id}/receive`, { method: 'POST' }),
-    onSuccess: () => { afterAction(); showToast('Document received.') },
+    mutationFn: ({ id, remarks }: { id: number; remarks: string }) =>
+      api(`/documents/${id}/receive`, { method: 'POST', body: JSON.stringify({ remarks: remarks || undefined }) }),
+    onSuccess: () => { afterAction(); setConfirmReceive(null); setReceiveRemarks(''); showToast('Document received.') },
+  })
+
+  const bulkReceiveMutation = useMutation({
+    mutationFn: async ({ ids, remarks }: { ids: number[]; remarks: string }) => {
+      const results = await Promise.allSettled(ids.map((id) => api(`/documents/${id}/receive`, { method: 'POST', body: JSON.stringify({ remarks: remarks || undefined }) })))
+      const ok = results.filter((r) => r.status === 'fulfilled').length
+      const fail = results.length - ok
+      return { ok, fail }
+    },
+    onSuccess: ({ ok, fail }) => {
+      afterAction()
+      setSelectedIds([])
+      setConfirmBulkReceive(false)
+      setBulkRemarks('')
+      showToast(fail ? `Received ${ok} document(s). ${fail} failed.` : `Received ${ok} document(s).`)
+    },
   })
 
   const completeMutation = useMutation({
@@ -136,6 +173,7 @@ export default function DocumentsPage() {
       if (value === null || value === '' || value === undefined) nextParams.delete(key)
       else nextParams.set(key, value)
     }
+    setSelectedIds([])
     setParams(nextParams)
   }
 
@@ -143,6 +181,7 @@ export default function DocumentsPage() {
     const nextParams = new URLSearchParams()
     nextParams.set('tab', next)
     if (query) nextParams.set('q', query)
+    setSelectedIds([])
     setParams(nextParams)
   }
 
@@ -153,6 +192,7 @@ export default function DocumentsPage() {
     if (term) nextParams.set('q', term)
     else nextParams.delete('q')
     nextParams.delete('page')
+    setSelectedIds([])
     setParams(nextParams)
   }
 
@@ -160,6 +200,9 @@ export default function DocumentsPage() {
   const total = data?.total ?? 0
   const pageSize = data?.pageSize ?? 25
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const pageIds = documents.map((d) => d.id)
+  const allSelectedOnPage = tab === 'incoming' && pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))
+  const someSelectedOnPage = tab === 'incoming' && pageIds.some((id) => selectedIds.includes(id))
   const tabLabel = DOCUMENT_TABS.find((entry) => entry.value === tab)?.label ?? 'Documents'
   // On the Current tab the office is obviously the logged-in one, so the
   // column is redundant.
@@ -178,20 +221,30 @@ export default function DocumentsPage() {
   return (
     <div>
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <nav className="flex flex-wrap gap-1.5" aria-label="Document views">
-          {DOCUMENT_TABS.map((entry) => (
-            <button
-              key={entry.value}
-              onClick={() => setTab(entry.value)}
-              className={`rounded-lg px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                tab === entry.value
-                  ? 'bg-sky-800 text-white shadow-sm'
-                  : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-sky-50 hover:text-sky-800'
-              }`}
-            >
-              {entry.label}
-            </button>
-          ))}
+        <nav className="inline-flex w-full flex-wrap gap-1 rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5 shadow-sm sm:w-auto" aria-label="Document views">
+          {DOCUMENT_TABS.map((entry) => {
+            const Icon = entry.value === 'incoming' ? Inbox : entry.value === 'current' ? FileText : entry.value === 'routed' ? Send : Archive
+            const active = tab === entry.value
+            return (
+              <button
+                key={entry.value}
+                onClick={() => setTab(entry.value)}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-all ${
+                  active
+                    ? 'bg-white text-sky-800 shadow-sm ring-1 ring-slate-200'
+                    : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                }`}
+              >
+                <Icon size={16} className={active ? 'text-sky-700' : 'text-slate-400'} />
+                <span>{entry.label}</span>
+                {tabCounts[entry.value] !== undefined && (
+                  <span className={`ml-0.5 inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${active ? 'bg-sky-100 text-sky-800' : 'bg-slate-200 text-slate-600'}`}>
+                    {tabCounts[entry.value]}
+                  </span>
+                )}
+              </button>
+            )
+          })}
         </nav>
 
         <Link
@@ -286,6 +339,27 @@ export default function DocumentsPage() {
           </p>
         )}
 
+        {tab === 'incoming' && selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-100 bg-sky-50/70 px-4 py-3">
+            <p className="text-sm text-sky-900">
+              <span className="font-semibold">{selectedIds.length}</span> document(s) selected
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setSelectedIds([])}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+              <button
+                onClick={() => setConfirmBulkReceive(true)}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-800"
+              >
+                <Inbox size={15} /> Receive selected
+              </button>
+            </div>
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1050px] border-separate border-spacing-0 text-sm">
             <thead className="bg-slate-800 text-white">
@@ -321,20 +395,46 @@ export default function DocumentsPage() {
                 </tr>
               )}
 
-              {documents.map((doc, index) => (
+              {documents.map((doc, index) => {
+                const selected = selectedIds.includes(doc.id)
+                return (
                 <tr
                   key={doc.id}
-                  className={`transition-colors hover:bg-sky-50 ${
-                    index % 2 === 0 ? 'bg-white' : 'bg-slate-50'
-                  }`}
+                  className={`transition-colors hover:bg-sky-50 ${selected ? 'bg-sky-50/70' : index % 2 === 0 ? 'bg-white' : 'bg-slate-50'}`}
                 >
+                  {tab === 'incoming' && (
+                    <td className="border-b border-slate-100 px-3 py-3 align-top text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${doc.trackingNo}`}
+                        checked={selected}
+                        onChange={(e) => {
+                          const checked = e.target.checked
+                          setSelectedIds((prev) => checked ? [...new Set([...prev, doc.id])] : prev.filter((id) => id !== doc.id))
+                        }}
+                      />
+                    </td>
+                  )}
                   <td className="border-b border-slate-100 px-3 py-3 align-top">
-                    <Link to={`/documents/${doc.id}`} className="font-semibold text-sky-800 hover:underline">
-                      {doc.trackingNo}
-                    </Link>
+                    <div className="flex items-center gap-1.5">
+                      <Link to={`/documents/${doc.id}`} className="font-semibold text-sky-800 hover:underline">
+                        {doc.trackingNo}
+                      </Link>
+                      <button
+                        onClick={() => { void copyText(doc.trackingNo); showToast('Tracking number copied.') }}
+                        title="Copy tracking number"
+                        aria-label="Copy tracking number"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <Copy size={13} />
+                      </button>
+                    </div>
                   </td>
                   <td className="border-b border-slate-100 px-3 py-3 align-top text-slate-600">
-                    {fmtDate(doc.docDate)}
+                    <div>{fmtDate(doc.docDate)}</div>
+                    {doc.arrivedAt && tab !== 'completed' && (
+                      <div className="mt-1 text-[11px] text-slate-400">Stayed: {fmtDuration(doc.arrivedAt)}</div>
+                    )}
                   </td>
                   <td className="border-b border-slate-100 px-3 py-3 align-top">
                     <span className="inline-flex rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">
@@ -380,7 +480,7 @@ export default function DocumentsPage() {
                     <div className="flex items-center justify-end gap-1">
                       {tab === 'incoming' && (
                         <button
-                          onClick={() => receiveMutation.mutate(doc.id)}
+                          onClick={() => { setConfirmReceive(doc); setReceiveRemarks('') }}
                           disabled={receiveMutation.isPending}
                           title="Receive document"
                           aria-label="Receive document"
@@ -436,7 +536,7 @@ export default function DocumentsPage() {
                     </div>
                   </td>
                 </tr>
-              ))}
+              )})}
             </tbody>
           </table>
         </div>
@@ -472,6 +572,82 @@ export default function DocumentsPage() {
       </section>
 
       
+      
+      
+      {confirmBulkReceive && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <h2 className="text-base font-semibold text-slate-900">Receive selected documents?</h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Confirm receipt of <span className="font-medium text-slate-800">{selectedIds.length}</span> selected document(s).
+            </p>
+            <label className="mt-4 block text-sm font-medium text-slate-700">
+              Remark (optional, applied to all)
+              <textarea
+                value={bulkRemarks}
+                onChange={(e) => setBulkRemarks(e.target.value)}
+                rows={2}
+                placeholder="e.g. Received bundle from messenger..."
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
+              />
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => { setConfirmBulkReceive(false); setBulkRemarks('') }}
+                disabled={bulkReceiveMutation.isPending}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => bulkReceiveMutation.mutate({ ids: selectedIds, remarks: bulkRemarks.trim() })}
+                disabled={bulkReceiveMutation.isPending || selectedIds.length === 0}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-800 disabled:opacity-60"
+              >
+                <Inbox size={16} />
+                {bulkReceiveMutation.isPending ? 'Receiving...' : 'Confirm receive'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmReceive && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <h2 className="text-base font-semibold text-slate-900">Receive document?</h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Confirm receipt of <span className="font-medium text-slate-800">{confirmReceive.trackingNo}</span>.
+            </p>
+            <label className="mt-4 block text-sm font-medium text-slate-700">
+              Remark (optional)
+              <textarea
+                value={receiveRemarks}
+                onChange={(e) => setReceiveRemarks(e.target.value)}
+                rows={2}
+                placeholder="e.g. Received by messenger, incomplete attachment..."
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
+              />
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => { setConfirmReceive(null); setReceiveRemarks('') }}
+                disabled={receiveMutation.isPending}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => receiveMutation.mutate({ id: confirmReceive.id, remarks: receiveRemarks.trim() })}
+                disabled={receiveMutation.isPending}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-800 disabled:opacity-60"
+              >
+                <Inbox size={16} />
+                {receiveMutation.isPending ? 'Receiving...' : 'Confirm receive'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {confirmAction && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">

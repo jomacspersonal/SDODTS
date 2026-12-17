@@ -4,6 +4,7 @@ import ProtectedRoute from './components/ProtectedRoute'
 import { ToastProvider } from './components/ToastProvider'
 import DashboardPage from './pages/DashboardPage'
 import DocumentDetailPage from './pages/DocumentDetailPage'
+import DocumentPrintPage from './pages/DocumentPrintPage'
 import DocumentsPage from './pages/DocumentsPage'
 import LoginPage from './pages/LoginPage'
 import MonthlyReportPage from './pages/MonthlyReportPage'
@@ -30,6 +31,7 @@ export default function App() {
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
         </Route>
+        <Route path="/documents/:id/print" element={<DocumentPrintPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
