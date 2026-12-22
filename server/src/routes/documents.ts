@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { Prisma, type DocStatus } from '@prisma/client'
 import { prisma } from '../db.js'
+import { writeAuditLog } from '../audit.js'
+import { computeSla } from '../sla.js'
 import { requireAuth } from '../auth.js'
 import { documentScope, getViewer, type Viewer } from '../scope.js'
 import { nextTrackingNo } from '../tracking.js'
@@ -31,6 +33,7 @@ const detailInclude = {
 
 // Every division office routes a document with one of these outcomes.
 const ROUTE_STATUSES: DocStatus[] = [
+  'FOR_APPROPRIATE_ACTION',
   'FOR_SIGNATURE_APPROVAL',
   'SIGNED',
   'UNSIGNED',
@@ -47,6 +50,7 @@ const ACTIVE_STATUSES: DocStatus[] = [
   'FOR_REVISION',
   'UNSIGNED_FOR_PROCESSING',
   'FOR_SIGNATURE_APPROVAL',
+  'FOR_APPROPRIATE_ACTION',
   'WITH_INSTRUCTION',
   'DISSEMINATED',
 ]
@@ -72,17 +76,36 @@ function readInstructions(raw: unknown): string[] {
 
 type WithOffice = { id: number; currentOfficeId: number | null; createdAt: Date }
 
-async function attachArrivedAt<T extends WithOffice>(items: T[]): Promise<Array<T & { arrivedAt: string }>> {
-  if (items.length === 0) return [] as Array<T & { arrivedAt: string }>
+async function attachArrivedAt<T extends WithOffice & { docType?: string | null; docDate: Date; createdAt: Date; completedAt?: Date | null; archivedAt?: Date | null; status: any }>(items: T[]): Promise<Array<T & { arrivedAt: string; sla: ReturnType<typeof computeSla> }>> {
+  if (items.length === 0) return [] as Array<T & { arrivedAt: string; sla: ReturnType<typeof computeSla> }>
   const ids = items.map((item) => item.id)
-  const events = await prisma.documentEvent.findMany({
-    where: { documentId: { in: ids }, action: { in: ['ROUTED', 'CREATED'] } },
-    orderBy: { createdAt: 'desc' },
-    select: { documentId: true, toOfficeId: true, createdAt: true },
-  })
+  const docTypes = [...new Set(items.map((i) => i.docType).filter((v): v is string => Boolean(v)))]
+  const [events, slaRows, holidays] = await Promise.all([
+    prisma.documentEvent.findMany({
+      where: { documentId: { in: ids }, action: { in: ['ROUTED', 'CREATED'] } },
+      orderBy: { createdAt: 'desc' },
+      select: { documentId: true, toOfficeId: true, createdAt: true },
+    }),
+    docTypes.length ? prisma.documentType.findMany({ where: { name: { in: docTypes } }, select: { name: true, slaDays: true } }) : Promise.resolve([]),
+    (prisma as any).holiday.findMany({ select: { date: true } }).catch(() => []),
+  ])
+  const holidaySet = new Set((holidays as Array<{ date: Date }>).map((h) => {
+    const d = new Date(h.date); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
+  }))
+  const slaMap = new Map(slaRows.map((r) => [r.name, r.slaDays]))
   return items.map((item) => {
     const match = events.find((event) => event.documentId === item.id && event.toOfficeId === item.currentOfficeId)
-    return { ...item, arrivedAt: (match?.createdAt ?? item.createdAt).toISOString() }
+    const arrivedAt = (match?.createdAt ?? item.createdAt).toISOString()
+    const sla = computeSla({
+      docDate: item.docDate,
+      createdAt: item.createdAt,
+      completedAt: item.completedAt ?? null,
+      archivedAt: item.archivedAt ?? null,
+      status: item.status,
+      slaDays: item.docType ? slaMap.get(item.docType) ?? null : null,
+      holidays: holidaySet,
+    })
+    return { ...item, arrivedAt, sla }
   })
 }
 
@@ -338,12 +361,8 @@ documentsRouter.post('/', async (req, res) => {
     return doc
   })
 
-  const document = await prisma.document.findUnique({
-    where: { id: created.id },
-    include: detailInclude,
-  })
-
-  res.status(201).json({ document })
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_CREATED', entityType: 'document', entityId: created.id, documentId: created.id, trackingNo: created.trackingNo, details: { subject: created.subject, docType: created.docType, status: created.status, officeId } })
+  res.status(201).json({ document: created })
 })
 
 documentsRouter.get('/:id', async (req, res) => {
@@ -362,8 +381,46 @@ documentsRouter.get('/:id', async (req, res) => {
     return
   }
 
-  const [withArrival] = await attachArrivedAt([document])
-  res.json({ document: withArrival ?? document })
+  // For multi-destination routes (ACTION SLIP), sibling document copies share
+  // the same tracking number but each has only its own ROUTED event. Merge
+  // destination offices from matching sibling ROUTED events so history shows all.
+  const siblings = await prisma.document.findMany({
+    where: { trackingNo: document.trackingNo, id: { not: document.id } },
+    include: {
+      currentOffice: { select: officeSelect },
+      events: {
+        where: { action: 'ROUTED' },
+        include: { toOffice: { select: officeSelect } },
+      },
+    },
+  })
+  const siblingRouteEvents = siblings.flatMap((s) => s.events)
+  const events = (document.events ?? []).map((event) => {
+    if (event.action !== 'ROUTED') return event
+    const eventTime = new Date(event.createdAt).getTime()
+    const extra = siblingRouteEvents.filter((e) => {
+      if (!e.toOffice) return false
+      const sameTime = Math.abs(new Date(e.createdAt).getTime() - eventTime) <= 5000
+      const sameActor = e.actedById === event.actedById
+      const sameFrom = (e.fromOfficeId ?? null) === ((event as any).fromOfficeId ?? event.fromOffice?.id ?? null)
+      const sameStatus = e.status === event.status
+      const sameRemarks = (e.remarks ?? '') === (event.remarks ?? '')
+      const sameInstructions = JSON.stringify(e.instructions ?? []) === JSON.stringify((event as any).instructions ?? [])
+      return sameTime && sameActor && sameFrom && sameStatus && sameRemarks && sameInstructions
+    })
+    const toOffices = [event.toOffice, ...extra.map((e) => e.toOffice)]
+      .filter((o): o is NonNullable<typeof o> => Boolean(o))
+      .filter((o, i, arr) => arr.findIndex((x) => x.id === o.id) === i)
+    return { ...event, toOffices }
+  })
+
+  const relatedCopies = [document, ...siblings]
+    .map((d) => ({ id: d.id, status: d.status, pendingReceipt: d.pendingReceipt, currentOffice: d.currentOffice }))
+    .filter((d, i, arr) => arr.findIndex((x) => x.id === d.id) === i)
+    .sort((a, b) => (a.currentOffice?.code ?? '').localeCompare(b.currentOffice?.code ?? ''));
+
+  const [enriched] = await attachArrivedAt([{ ...document, events }])
+  res.json({ document: { ...(enriched ?? { ...document, events }), relatedCopies } })
 })
 
 documentsRouter.patch('/:id', async (req, res) => {
@@ -418,7 +475,57 @@ documentsRouter.patch('/:id', async (req, res) => {
   res.json({ document })
 })
 
-type RoutedDestination = { toOfficeId: number; instructions: string[] }
+type RoutedDestination = { toOfficeId: number; instructions: string[]; attentionTo?: string[] }
+
+const ATTENTION_GROUPS: Array<{ chief: string; members: Record<string, string> }> = [
+  { chief: 'SGOD', members: { SGOD: 'SGOD CHIEF', 'SGOD-EPS': 'EPS', PLANNING: 'PLANNING & RESEARCH', ME: 'M&E', HRD: 'HRD', SOC_MOB: 'SOCIAL MOBILIZATION', EDUC_FAC: 'EDUCATIONAL FACILITIES', DRRM: 'DRRM', SCHOOL_HEALTH: 'SCHOOL HEALTH AND NUTRITION', YOUTH: 'YOUTH FORMATION', LEARNER_WELLNESS: 'LEARNER WELLNESS OFFICER', ASDS_SGOD: 'ASDS SGOD' } },
+  { chief: 'CID', members: { CID: 'CID CHIEF', 'CID-EPS': 'EPS', LRMDS: 'LRMDS', ALS: 'ALS', PSDS: 'PSDS' } },
+  // AOV: with-instruction routes go to AOV chief; selected AOV sub-units become attention metadata.
+  { chief: 'AOV', members: { AOV: 'ADMIN & GEN SERVICES (AOV)', PERSONNEL: 'HR', SUPPLY: 'PROPERTY & SUPPLY', CASH: 'CASH', PROCUREMENT: 'PROCUREMENT' } },
+]
+
+function collapseAttentionDestinations(
+  selected: Array<{ id: number; code: string }>,
+  commonInstructions: string[]
+): RoutedDestination[] {
+  const used = new Set<number>()
+  const out: RoutedDestination[] = []
+
+  for (const group of ATTENTION_GROUPS) {
+    const matches = selected.filter((o) => group.members[o.code])
+    if (matches.length === 0) continue
+    // Special case: RECORDS can mean "SCHOOL HEAD" (real destination). Only treat as AOV attention when AOV context is explicit.
+    for (const m of matches) used.add(m.id)
+    const chief = selected.find((o) => o.code === group.chief) ?? matches.find((o) => o.code === group.chief)
+    const attentionTo = matches
+      .filter((o) => o.code !== group.chief)
+      .map((o) => group.members[o.code] || o.code)
+      .filter((v, i, a) => a.indexOf(v) === i)
+    out.push({ toOfficeId: (chief ?? matches[0]).id, instructions: commonInstructions, attentionTo: attentionTo.length ? attentionTo : undefined, __chiefCode: group.chief } as any)
+  }
+
+  // AOV special-case: RECORDS may be selected as AOV sub-unit; collapse it only when AOV/chief or another AOV subunit is also selected.
+  const aovContext = selected.some((o) => ['AOV', 'PERSONNEL', 'SUPPLY', 'CASH'].includes(o.code))
+  const records = selected.find((o) => o.code === 'RECORDS')
+  if (records && !used.has(records.id)) {
+    if (aovContext) {
+      const aovDest = out.find((d: any) => d.__chiefCode === 'AOV')
+      if (aovDest) {
+        const list = ((aovDest as any).attentionTo ?? []) as string[]
+        if (!list.includes('RECORDS')) (aovDest as any).attentionTo = [...list, 'RECORDS']
+        used.add(records.id)
+      }
+    }
+    // else leave RECORDS as a normal destination (e.g. SCHOOL HEAD)
+  }
+
+  for (const office of selected) {
+    if (used.has(office.id)) continue
+    out.push({ toOfficeId: office.id, instructions: commonInstructions })
+  }
+
+  return out
+}
 
 documentsRouter.post('/:id/route', async (req, res) => {
   const id = parseId(req.params.id)
@@ -520,23 +627,42 @@ documentsRouter.post('/:id/route', async (req, res) => {
       })
       .filter((officeId) => Number.isInteger(officeId) && officeId > 0)
 
-    destinations = [...new Set(slipDestinations)].map((toOfficeId) => ({
-      toOfficeId,
-      instructions: commonInstructions,
-    }))
+    const uniqueIds = [...new Set(slipDestinations)]
+    const selectedOffices = uniqueIds.length
+      ? await prisma.office.findMany({ where: { id: { in: uniqueIds } }, select: { id: true, code: true } })
+      : []
 
     // Backwards-compatible single-destination payload.
-    if (destinations.length === 0 && req.body?.toOfficeId) {
+    if (selectedOffices.length === 0 && req.body?.toOfficeId) {
       const toOfficeId = Number(req.body.toOfficeId)
       if (Number.isInteger(toOfficeId) && toOfficeId > 0) {
-        destinations = [{ toOfficeId, instructions: commonInstructions }]
+        const one = await prisma.office.findUnique({ where: { id: toOfficeId }, select: { id: true, code: true } })
+        if (one) selectedOffices.push(one)
       }
     }
 
-    if (destinations.length === 0) {
+    if (selectedOffices.length === 0) {
       res.status(400).json({ error: 'Choose at least one office or section on the action slip' })
       return
     }
+
+    // SGOD/CID/AOV action-slip sub-units do not become separate DTS destinations.
+    // Route to the chief office and keep selected sub-units as attention metadata.
+    const collapsed = collapseAttentionDestinations(selectedOffices, commonInstructions)
+    // If chief was not selected but sub-units were, ensure we route to chief office record.
+    const chiefCodesNeeded = collapsed
+      .map((d: any) => d.__chiefCode)
+      .filter((c: any): c is string => Boolean(c) && !selectedOffices.some((o) => o.code === c))
+    const chiefOffices = chiefCodesNeeded.length
+      ? await prisma.office.findMany({ where: { code: { in: chiefCodesNeeded } }, select: { id: true, code: true } })
+      : []
+    destinations = collapsed.map((d: any) => {
+      if (d.__chiefCode) {
+        const chief = selectedOffices.find((o) => o.code === d.__chiefCode) ?? chiefOffices.find((o) => o.code === d.__chiefCode)
+        return { toOfficeId: chief?.id ?? d.toOfficeId, instructions: d.instructions, attentionTo: d.attentionTo }
+      }
+      return { toOfficeId: d.toOfficeId, instructions: d.instructions, attentionTo: d.attentionTo }
+    })
   } else {
     const toOfficeId = Number(req.body?.toOfficeId)
     if (!Number.isInteger(toOfficeId) || toOfficeId <= 0) {
@@ -589,6 +715,7 @@ documentsRouter.post('/:id/route', async (req, res) => {
             action: 'ROUTED',
             status,
             instructions: route.instructions,
+            attentionTo: route.attentionTo && route.attentionTo.length ? route.attentionTo : undefined,
             remarks,
             actedById: user.id,
           },
@@ -617,6 +744,7 @@ documentsRouter.post('/:id/route', async (req, res) => {
             action: 'ROUTED',
             status,
             instructions: route.instructions,
+            attentionTo: route.attentionTo && route.attentionTo.length ? route.attentionTo : undefined,
             remarks,
             actedById: user.id,
           },
@@ -628,6 +756,7 @@ documentsRouter.post('/:id/route', async (req, res) => {
     return copies
   })
 
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_ROUTED', entityType: 'document', entityId: doc.id, documentId: doc.id, trackingNo: doc.trackingNo, details: { status: (req.body as any)?.status, destinations: createdIds.length, remarks: (req.body as any)?.remarks ?? null } })
   res.json({ ok: true, created: createdIds })
 })
 
@@ -698,6 +827,7 @@ documentsRouter.post('/:id/receive', async (req, res) => {
     }),
   ])
 
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_RECEIVED', entityType: 'document', entityId: id, documentId: id, trackingNo: doc.trackingNo, details: { status: nextStatus, remarks: remarks ?? null } })
   res.json({ ok: true })
 })
 
@@ -747,6 +877,7 @@ documentsRouter.post('/:id/complete', async (req, res) => {
     }),
   ])
 
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_COMPLETED', entityType: 'document', entityId: id, documentId: id, trackingNo: doc.trackingNo, details: { remarks: (req.body as any)?.remarks ?? null } })
   res.json({ ok: true })
 })
 
@@ -794,6 +925,7 @@ documentsRouter.post('/:id/archive', async (req, res) => {
     }),
   ])
 
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_ARCHIVED', entityType: 'document', entityId: id, documentId: id, trackingNo: doc.trackingNo, details: null })
   res.json({ ok: true })
 })
 

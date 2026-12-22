@@ -17,9 +17,10 @@ export type SessionUser = {
   fullName: string
   role: string
   officeId: number | null
+  mustChangePassword?: boolean
 }
 
-export type DocumentTypeItem = { id: number; name: string; active?: boolean; sortOrder?: number }
+export type DocumentTypeItem = { id: number; name: string; active?: boolean; sortOrder?: number; slaDays?: number | null }
 export type ManagedUser = {
   id: number
   username: string
@@ -27,6 +28,7 @@ export type ManagedUser = {
   role: string
   officeId: number | null
   active: boolean
+  mustChangePassword?: boolean
   office: Office | null
 }
 
@@ -39,6 +41,7 @@ export type DocStatus =
   | 'FOR_REVISION'
   | 'UNSIGNED_FOR_PROCESSING'
   | 'FOR_SIGNATURE_APPROVAL'
+  | 'FOR_APPROPRIATE_ACTION'
   | 'WITH_INSTRUCTION'
   | 'DISSEMINATED'
   | 'COMPLETED'
@@ -65,6 +68,29 @@ export type DocumentDestination = {
   pendingReceipt: boolean
 }
 
+export type SlaInfo = {
+  slaDays: number | null
+  dueAt: string | null
+  status: 'NO_SLA' | 'ON_TIME' | 'DUE_SOON' | 'OVERDUE' | 'COMPLETED_ON_TIME' | 'COMPLETED_LATE'
+  daysLeft: number | null
+}
+
+export type AuditLogItem = {
+  id: number
+  createdAt: string
+  actorUserId: number | null
+  actorUsername: string | null
+  actorRole: string | null
+  actorOfficeId: number | null
+  action: string
+  entityType: string
+  entityId: number | null
+  documentId: number | null
+  trackingNo: string | null
+  details: unknown
+  ipAddress: string | null
+}
+
 export type DocumentListItem = {
   id: number
   trackingNo: string
@@ -85,6 +111,7 @@ export type DocumentListItem = {
   createdAt: string
   updatedAt: string
   arrivedAt?: string
+  sla?: SlaInfo
   /** Present on Routed tab rows: every destination sharing the tracking number. */
   destinations?: DocumentDestination[]
 }
@@ -95,15 +122,21 @@ export type DocumentEvent = {
   action: EventAction
   status: DocStatus | null
   instructions: string[] | null
+  /** Sub-units endorsed for internal attention (not separate DTS destinations). */
+  attentionTo?: string[] | null
   remarks: string | null
   createdAt: string
   fromOffice: Office | null
   toOffice: Office | null
+  /** Present for multi-destination routes (ACTION SLIP) so history shows all offices. */
+  toOffices?: Office[]
   actedBy: UserRef
 }
 
+export type RelatedCopy = { id: number; status: DocStatus; pendingReceipt: boolean; currentOffice: Office | null }
 export type DocumentDetail = DocumentListItem & {
   events: DocumentEvent[]
+  relatedCopies?: RelatedCopy[]
 }
 
 export type DashboardSummary = {
@@ -126,6 +159,8 @@ export type OverdueResponse = {
   counts: { warning: number; overdue: number; incoming: number; total: number }
 }
 
+export type TypeCount = { type: string; count: number }
+
 export type OfficeTotals = {
   received: number
   routed: number
@@ -133,6 +168,9 @@ export type OfficeTotals = {
   archived: number
   onHand: number
   awaiting: number
+  /** Document-type breakdown behind the received/routed totals. */
+  receivedByType: TypeCount[]
+  routedByType: TypeCount[]
 }
 
 export type OfficeSummary = Office & OfficeTotals

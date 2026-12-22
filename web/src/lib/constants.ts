@@ -57,6 +57,7 @@ export const INSTRUCTIONS = [
 // choices apply to every division office. OSDS additionally gets the
 // "With instruction" option, which opens the ACTION SLIP.
 export const ROUTE_STATUS_OPTIONS = [
+  { value: 'FOR_APPROPRIATE_ACTION', label: 'For appropriate action' },
   { value: 'FOR_SIGNATURE_APPROVAL', label: 'For signature / approval' },
   { value: 'SIGNED', label: 'Signed' },
   { value: 'UNSIGNED', label: 'Unsigned' },
@@ -110,6 +111,7 @@ export const ACTION_SLIP_GROUPS: ActionSlipGroup[] = [
       { label: 'PROPERTY & SUPPLY', officeCode: 'SUPPLY' },
       { label: 'RECORDS', officeCode: 'RECORDS' },
       { label: 'CASH', officeCode: 'CASH' },
+      { label: 'PROCUREMENT', officeCode: 'PROCUREMENT' },
     ],
   },
   {
@@ -135,6 +137,7 @@ export const ACTION_SLIP_GROUPS: ActionSlipGroup[] = [
       { label: 'DRRM', officeCode: 'DRRM' },
       { label: 'SCHOOL HEALTH AND NUTRITION', officeCode: 'SCHOOL_HEALTH' },
       { label: 'YOUTH FORMATION', officeCode: 'YOUTH' },
+      { label: 'LEARNER WELLNESS OFFICER', officeCode: 'LEARNER_WELLNESS' },
     ],
   },
   {
@@ -152,6 +155,7 @@ export const STATUS_LABELS: Record<DocStatus, string> = {
   FOR_REVISION: 'For revision',
   UNSIGNED_FOR_PROCESSING: 'Unsigned for processing',
   FOR_SIGNATURE_APPROVAL: 'For signature / approval',
+  FOR_APPROPRIATE_ACTION: 'For appropriate action',
   WITH_INSTRUCTION: 'With instruction',
   DISSEMINATED: 'For dissemination',
   COMPLETED: 'Completed',
@@ -167,6 +171,7 @@ export const STATUS_STYLES: Record<DocStatus, string> = {
   FOR_REVISION: 'bg-amber-100 text-amber-800',
   UNSIGNED_FOR_PROCESSING: 'bg-orange-100 text-orange-800',
   FOR_SIGNATURE_APPROVAL: 'bg-cyan-100 text-cyan-800',
+  FOR_APPROPRIATE_ACTION: 'bg-blue-100 text-blue-800',
   WITH_INSTRUCTION: 'bg-purple-100 text-purple-800',
   DISSEMINATED: 'bg-violet-100 text-violet-800',
   COMPLETED: 'bg-teal-100 text-teal-800',

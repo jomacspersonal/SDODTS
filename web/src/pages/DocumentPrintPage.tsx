@@ -106,14 +106,17 @@ export default function DocumentPrintPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(doc.events ?? []).map((ev) => (
+                  {[...(doc.events ?? [])].reverse().map((ev) => (
                     <tr key={ev.id} className="border-b border-slate-200 align-top">
                       <td className="py-2 pr-3 whitespace-nowrap text-slate-700">{fmtDateTime(ev.createdAt)}</td>
                       <td className="py-2 pr-3 text-slate-800">{label(ev.action)}</td>
                       <td className="py-2 pr-3 text-slate-700">{ev.fromOffice?.code || '-'}</td>
-                      <td className="py-2 pr-3 text-slate-700">{ev.toOffice?.code || '-'}</td>
+                      <td className="py-2 pr-3 text-slate-700">{(ev.toOffices && ev.toOffices.length > 0 ? ev.toOffices.map((o) => o.code).join(', ') : ev.toOffice?.code) || '-'}</td>
                       <td className="py-2 pr-3 text-slate-700">
                         {ev.status ? ev.status.replace(/_/g, ' ') : '-'}
+                        {Array.isArray(ev.attentionTo) && ev.attentionTo.length > 0 && (
+                          <div className="mt-1 text-[11px] text-sky-700">For/Attention: {ev.attentionTo.join(', ')}</div>
+                        )}
                         {Array.isArray(ev.instructions) && ev.instructions.length > 0 && (
                           <div className="mt-1 text-[11px] text-slate-500">Instructions: {ev.instructions.join(', ')}</div>
                         )}

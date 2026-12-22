@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Archive,
@@ -20,6 +20,7 @@ import type {
   OfficeTotals,
   ReportDocument,
   ReportDocumentsResponse,
+  TypeCount,
 } from '../lib/types'
 
 const LIST_KINDS = [
@@ -88,7 +89,7 @@ function EventDetail({ kind, doc }: { kind: ListKind; doc: ReportDocument }) {
         ) : (
           'received'
         )}
-        <span className="text-slate-400">·</span>
+        <span className="text-slate-400">•</span>
         {fmtDate(event.createdAt)}
       </span>
     )
@@ -104,7 +105,7 @@ function EventDetail({ kind, doc }: { kind: ListKind; doc: ReportDocument }) {
         ) : (
           'routed'
         )}
-        <span className="text-slate-400">·</span>
+        <span className="text-slate-400">•</span>
         {fmtDate(event.createdAt)}
       </span>
     )
@@ -129,19 +130,39 @@ export function OfficeReport({
   summary: OfficeSummary
   showBack?: boolean
 }) {
-  const [kind, setKind] = useState<ListKind>('received')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const initialKind = (searchParams.get('kind') as ListKind) || 'received'
+  const [kind, setKind] = useState<ListKind>(LIST_KINDS.some((k) => k.value === initialKind) ? initialKind : 'received')
   const [page, setPage] = useState(1)
+  const docType = searchParams.get('docType') ?? ''
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['reports', 'documents', summary.id, kind, page],
-    queryFn: () =>
-      api<ReportDocumentsResponse>(
-        `/reports/offices/${summary.id}/documents?kind=${kind}&page=${page}&pageSize=15`
-      ),
+    queryKey: ['reports', 'documents', summary.id, kind, page, docType],
+    queryFn: () => {
+      const params = new URLSearchParams({
+        kind,
+        page: String(page),
+        pageSize: '15',
+      })
+      if (docType) params.set('docType', docType)
+      return api<ReportDocumentsResponse>(
+        `/reports/offices/${summary.id}/documents?${params.toString()}`
+      )
+    },
   })
 
   function selectKind(next: ListKind) {
     setKind(next)
+    setPage(1)
+    const nextParams = new URLSearchParams(searchParams)
+    nextParams.set('kind', next)
+    setSearchParams(nextParams)
+  }
+
+  function clearDocType() {
+    const nextParams = new URLSearchParams(searchParams)
+    nextParams.delete('docType')
+    setSearchParams(nextParams)
     setPage(1)
   }
 
@@ -173,8 +194,23 @@ export function OfficeReport({
 
       <StatCards summary={summary} />
 
+      <TypeBreakdownCard summary={summary} onPick={(nextKind, type) => {
+        setKind(nextKind)
+        setPage(1)
+        const nextParams = new URLSearchParams(searchParams)
+        nextParams.set('kind', nextKind)
+        nextParams.set('docType', type)
+        setSearchParams(nextParams)
+      }} />
+
       <section className="mt-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap gap-1.5 border-b border-slate-200 p-4">
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 p-4">
+          {docType && (
+            <span className="mr-2 inline-flex items-center gap-2 rounded-full bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 ring-1 ring-sky-200">
+              Type: {docType}
+              <button type="button" onClick={clearDocType} className="rounded bg-white px-1.5 py-0.5 text-sky-700 ring-1 ring-sky-200 hover:bg-sky-100">Clear</button>
+            </span>
+          )}
           {LIST_KINDS.map((entry) => (
             <button
               key={entry.value}
@@ -312,6 +348,54 @@ export function OfficeReport({
   )
 }
 
+
+
+function TypeBreakdownCard({ summary, onPick }: { summary: OfficeSummary; onPick: (kind: 'received' | 'routed', type: string) => void }) {
+  const rows = (() => {
+    const map = new Map<string, { type: string; received: number; routed: number }>()
+    for (const { type, count } of (summary.receivedByType ?? []) as TypeCount[]) map.set(type, { type, received: count, routed: 0 })
+    for (const { type, count } of (summary.routedByType ?? []) as TypeCount[]) {
+      const row = map.get(type) ?? { type, received: 0, routed: 0 }
+      row.routed = count
+      map.set(type, row)
+    }
+    return [...map.values()].sort((a,b)=> b.received+b.routed - (a.received+a.routed) || a.type.localeCompare(b.type))
+  })()
+  if (rows.length === 0) return null
+  return (
+    <section className="mt-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="border-b border-slate-200 p-4 sm:p-5">
+        <h2 className="text-base font-semibold text-slate-900">Received & routed by document type</h2>
+        <p className="mt-1 text-sm text-slate-500">Click a received or routed count to filter the document list below.</p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[520px] text-sm">
+          <thead className="bg-slate-800 text-white">
+            <tr>
+              {['Document type','Received','Routed out','Total'].map((h,i)=>(
+                <th key={h} className={`px-3 py-3 text-xs font-semibold uppercase tracking-wider ${i===0?'text-left':'text-right'}`}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr key={row.type} className={index % 2 === 0 ? 'bg-white' : 'bg-slate-50'}>
+                <td className="border-b border-slate-100 px-3 py-2.5 font-medium text-slate-700">{row.type}</td>
+                <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums">
+                  {row.received ? <button type="button" onClick={()=>onPick('received', row.type)} className="font-semibold text-sky-700 hover:underline">{row.received.toLocaleString()}</button> : <span className="text-slate-300">0</span>}
+                </td>
+                <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums">
+                  {row.routed ? <button type="button" onClick={()=>onPick('routed', row.type)} className="font-semibold text-sky-700 hover:underline">{row.routed.toLocaleString()}</button> : <span className="text-slate-300">0</span>}
+                </td>
+                <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums font-semibold text-slate-800">{(row.received+row.routed).toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
 export default function OfficeReportPage() {
   const { id } = useParams()
   const officeId = Number(id)

@@ -16,6 +16,7 @@ enum DocStatus {
   FOR_REVISION
   UNSIGNED_FOR_PROCESSING
   FOR_SIGNATURE_APPROVAL
+  FOR_APPROPRIATE_ACTION
   WITH_INSTRUCTION
   DISSEMINATED
   COMPLETED
@@ -66,6 +67,7 @@ model User {
   officeId     Int?
   office       Office?         @relation(fields: [officeId], references: [id])
   active       Boolean         @default(true)
+  mustChangePassword Boolean   @default(false)
   documents    Document[]      @relation("CreatedBy")
   events       DocumentEvent[]
   createdAt    DateTime        @default(now())
@@ -115,6 +117,8 @@ model DocumentEvent {
   action       EventAction
   status       DocStatus?
   instructions Json?
+  /// Sub-units/sections endorsed for internal attention under the destination office (not separate DTS destinations).
+  attentionTo  Json?
   remarks      String?     @db.Text
   actedById    Int
   actedBy      User        @relation(fields: [actedById], references: [id])
@@ -132,6 +136,7 @@ model DocumentType {
   name      String   @unique @db.VarChar(120)
   active    Boolean  @default(true)
   sortOrder Int      @default(0)
+  slaDays   Int?
   createdAt DateTime @default(now())
 
   @@map("document_types")
@@ -142,4 +147,38 @@ model Counter {
   value Int    @default(0)
 
   @@map("counters")
+}
+
+
+model AuditLog {
+  id            Int      @id @default(autoincrement())
+  createdAt     DateTime @default(now())
+  actorUserId   Int?
+  actorUsername String?  @db.VarChar(64)
+  actorRole     String?  @db.VarChar(32)
+  actorOfficeId Int?
+  action        String   @db.VarChar(64)
+  entityType    String   @db.VarChar(32)
+  entityId      Int?
+  documentId    Int?
+  trackingNo    String?  @db.VarChar(32)
+  details       Json?
+  ipAddress     String?  @db.VarChar(64)
+
+  @@index([createdAt])
+  @@index([documentId])
+  @@index([actorUserId])
+  @@index([entityType, entityId])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+
+model Holiday {
+  id        Int      @id @default(autoincrement())
+  date      DateTime @unique @db.Date
+  name      String   @db.VarChar(120)
+  createdAt DateTime @default(now())
+
+  @@map("holidays")
 }

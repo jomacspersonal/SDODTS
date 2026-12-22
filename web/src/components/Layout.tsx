@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BarChart3, Bell, Clock, LayoutDashboard, LogOut, Settings } from 'lucide-react'
+import { AlertTriangle, BarChart3, Bell, CheckCheck, Clock, LayoutDashboard, LogOut, Settings, X } from 'lucide-react'
 import { useAuth } from '../auth/AuthProvider'
 import { api } from '../lib/api'
+import { alertKey, clearAlert, clearAlerts, getClearedAlerts } from '../lib/alerts'
 import { fmtDateTime } from '../lib/format'
 import type { OverdueResponse } from '../lib/types'
 
@@ -27,6 +28,7 @@ export default function Layout() {
   const location = useLocation()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
+  const [cleared, setCleared] = useState<Record<string, number>>(() => getClearedAlerts())
   const panelRef = useRef<HTMLDivElement | null>(null)
 
   const { data: overdue } = useQuery({
@@ -34,8 +36,8 @@ export default function Layout() {
     queryFn: () => api<OverdueResponse>('/dashboard/overdue'),
     refetchInterval: 60_000,
   })
-  const items = overdue?.items ?? []
-  const overdueCount = overdue?.counts.total ?? 0
+  const items = (overdue?.items ?? []).filter((doc) => !cleared[alertKey(doc)])
+  const overdueCount = items.length
 
   useEffect(() => {
     setOpen(false)
@@ -55,6 +57,16 @@ export default function Layout() {
       document.removeEventListener('keydown', onKey)
     }
   }, [])
+
+  function dismissOne(key: string) {
+    clearAlert(key)
+    setCleared(getClearedAlerts())
+  }
+
+  function dismissAll() {
+    clearAlerts(items.map((d) => alertKey(d)))
+    setCleared(getClearedAlerts())
+  }
 
   async function handleLogout() {
     await logout()
@@ -117,11 +129,23 @@ export default function Layout() {
                       <h2 className="text-base font-bold text-slate-900">Notifications</h2>
                       <p className="text-xs text-slate-500">Overdue & unreceived documents</p>
                     </div>
-                    {overdueCount > 0 && (
-                      <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
-                        {overdueCount} alert{overdueCount === 1 ? '' : 's'}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {overdueCount > 0 && (
+                        <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
+                          {overdueCount}
+                        </span>
+                      )}
+                      {overdueCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={dismissAll}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                          title="Clear all alerts"
+                        >
+                          <CheckCheck size={14} /> Clear
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="max-h-[420px] overflow-y-auto">
@@ -139,30 +163,41 @@ export default function Layout() {
                         const label = doc.pendingReceipt
                           ? (isOverdue ? 'Not received 72h+' : 'Not received 24h+')
                           : (isOverdue ? 'Overdue 72h+' : '24h+ in office')
+                        const key = alertKey(doc)
                         return (
-                          <button
-                            key={doc.id}
-                            type="button"
-                            onClick={() => { setOpen(false); navigate(`/documents/${doc.id}`) }}
-                            className="flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-50"
-                          >
-                            <div className={`mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
-                              isOverdue ? 'bg-red-100 text-red-600' : 'bg-amber-100 text-amber-700'
-                            }`}>
-                              {isOverdue ? <AlertTriangle size={18} /> : <Clock size={18} />}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm text-slate-800">
-                                <span className="font-semibold">{doc.trackingNo}</span>
-                                <span className="text-slate-600"> — {label}</span>
-                              </p>
-                              <p className="mt-0.5 truncate text-sm text-slate-600">{doc.subject}</p>
-                              <p className="mt-1 text-xs font-medium text-sky-700">
-                                {doc.currentOffice?.code ?? 'Office'} · {ageLabel(doc.hoursAtOffice)} · {fmtDateTime(doc.arrivedAt)}
-                              </p>
-                            </div>
-                            <span className={`mt-2 h-2.5 w-2.5 shrink-0 rounded-full ${isOverdue ? 'bg-red-500' : 'bg-amber-500'}`} />
-                          </button>
+                          <div key={key} className="flex items-start gap-2 px-4 py-3 transition-colors hover:bg-slate-50">
+                            <button
+                              type="button"
+                              onClick={() => { setOpen(false); navigate(`/documents/${doc.id}`) }}
+                              className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                            >
+                              <div className={`mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+                                isOverdue ? 'bg-red-100 text-red-600' : 'bg-amber-100 text-amber-700'
+                              }`}>
+                                {isOverdue ? <AlertTriangle size={18} /> : <Clock size={18} />}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm text-slate-800">
+                                  <span className="font-semibold">{doc.trackingNo}</span>
+                                  <span className="text-slate-600"> - {label}</span>
+                                </p>
+                                <p className="mt-0.5 truncate text-sm text-slate-600">{doc.subject}</p>
+                                <p className="mt-1 text-xs font-medium text-sky-700">
+                                  {doc.currentOffice?.code ?? 'Office'} ? {ageLabel(doc.hoursAtOffice)} ? {fmtDateTime(doc.arrivedAt)}
+                                </p>
+                              </div>
+                              <span className={`mt-2 h-2.5 w-2.5 shrink-0 rounded-full ${isOverdue ? 'bg-red-500' : 'bg-amber-500'}`} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => dismissOne(key)}
+                              className="mt-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              title="Clear this alert"
+                              aria-label="Clear this alert"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
                         )
                       })
                     )}

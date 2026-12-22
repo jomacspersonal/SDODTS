@@ -1,4 +1,4 @@
-import { Navigate, Outlet } from 'react-router-dom'
+import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/AuthProvider'
 
 export default function ProtectedRoute() {
@@ -6,11 +6,23 @@ export default function ProtectedRoute() {
 
   if (loading) {
     return (
-      <div className="grid min-h-screen place-items-center text-sm text-slate-500">Loading…</div>
+      <div className="grid min-h-screen place-items-center text-sm text-slate-500">Loading...</div>
     )
   }
 
   if (!user) return <Navigate to="/login" replace />
 
+  return <Outlet />
+}
+
+export function PasswordGate() {
+  const { user } = useAuth()
+  const location = useLocation()
+  if (user?.mustChangePassword && location.pathname !== '/change-password') {
+    return <Navigate to="/change-password" replace />
+  }
+  if (!user?.mustChangePassword && location.pathname === '/change-password') {
+    return <Navigate to="/" replace />
+  }
   return <Outlet />
 }

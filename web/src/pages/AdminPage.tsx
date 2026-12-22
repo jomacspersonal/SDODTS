@@ -3,13 +3,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Save, Trash2, KeyRound } from 'lucide-react'
 import { api } from '../lib/api'
 import { useToast } from '../components/ToastProvider'
-import type { DocumentTypeItem, ManagedUser, Office } from '../lib/types'
+import type { AuditLogItem, DocumentTypeItem, ManagedUser, Office } from '../lib/types'
 
-type Tab = 'types' | 'offices' | 'users'
+type HolidayItem = { id: number; date: string; name: string }
+
+type Tab = 'types' | 'offices' | 'users' | 'holidays' | 'audit'
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'types', label: 'Document types' },
   { key: 'offices', label: 'Offices / routing' },
   { key: 'users', label: 'User logins' },
+  { key: 'holidays', label: 'Holidays' },
+  { key: 'audit', label: 'Audit log' },
 ]
 
 const input =
@@ -31,16 +35,17 @@ function DocumentTypesAdmin() {
   const qc = useQueryClient()
   const { showToast } = useToast()
   const [name, setName] = useState('')
+  const [slaDays, setSlaDays] = useState('')
   const { data, isLoading } = useQuery({
     queryKey: ['admin', 'document-types'],
     queryFn: () => api<{ items: DocumentTypeItem[] }>('/admin/document-types'),
   })
   const create = useMutation({
-    mutationFn: () => api('/admin/document-types', { method: 'POST', body: JSON.stringify({ name }) }),
-    onSuccess: () => { setName(''); qc.invalidateQueries({ queryKey: ['admin', 'document-types'] }); qc.invalidateQueries({ queryKey: ['document-types'] }); showToast('Document type added.') },
+    mutationFn: () => api('/admin/document-types', { method: 'POST', body: JSON.stringify({ name, slaDays: slaDays === '' ? null : Number(slaDays) }) }),
+    onSuccess: () => { setName(''); setSlaDays(''); qc.invalidateQueries({ queryKey: ['admin', 'document-types'] }); qc.invalidateQueries({ queryKey: ['document-types'] }); showToast('Document type added.') },
   })
   const save = useMutation({
-    mutationFn: (item: DocumentTypeItem) => api(`/admin/document-types/${item.id}`, { method: 'PATCH', body: JSON.stringify({ name: item.name, active: item.active }) }),
+    mutationFn: (item: DocumentTypeItem) => api(`/admin/document-types/${item.id}`, { method: 'PATCH', body: JSON.stringify({ name: item.name, active: item.active, slaDays: item.slaDays ?? null }) }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin', 'document-types'] }); qc.invalidateQueries({ queryKey: ['document-types'] }); showToast('Document type saved.') },
   })
   const remove = useMutation({
@@ -51,10 +56,12 @@ function DocumentTypesAdmin() {
   const items = data?.items ?? []
   return (
     <Section title="Document types">
-      <form className="mb-4 flex gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) create.mutate() }}>
-        <input className={input} placeholder="New document type name" value={name} onChange={(e) => setName(e.target.value)} />
+      <form className="mb-4 flex flex-wrap gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); if (name.trim()) create.mutate() }}>
+        <input className={`${input} min-w-56 flex-1`} placeholder="New document type name" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className={`${input} w-36`} type="number" min={1} max={365} placeholder="SLA days" value={slaDays} onChange={(e) => setSlaDays(e.target.value)} />
         <button className={btnPrimary} type="submit" disabled={create.isPending}><Plus size={16} /> Add</button>
       </form>
+      <p className="mb-3 text-xs text-slate-500">SLA days are working days (Mon-Fri, excluding configured holidays) used for ARTA monitoring.</p>
       {isLoading ? <p className="text-sm text-slate-500">Loading…</p> : (
         <div className="space-y-2">
           {items.map((item) => (
@@ -70,11 +77,13 @@ function DocumentTypesAdmin() {
 function TypeRow({ item, onSave, onDelete }: { item: DocumentTypeItem; onSave: (v: DocumentTypeItem) => void; onDelete: () => void }) {
   const [name, setName] = useState(item.name)
   const [active, setActive] = useState(item.active !== false)
+  const [slaDays, setSlaDays] = useState(item.slaDays == null ? '' : String(item.slaDays))
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 p-2">
       <input className={`${input} min-w-56 flex-1`} value={name} onChange={(e) => setName(e.target.value)} />
+      <input className={`${input} w-28`} type="number" min={1} max={365} placeholder="SLA days" value={slaDays} onChange={(e) => setSlaDays(e.target.value)} />
       <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active</label>
-      <button className={btnGhost} onClick={() => onSave({ ...item, name, active })}><Save size={15} /> Save</button>
+      <button className={btnGhost} onClick={() => onSave({ ...item, name, active, slaDays: slaDays === '' ? null : Number(slaDays) })}><Save size={15} /> Save</button>
       <button className={`${btn} border border-red-200 bg-white text-red-700 hover:bg-red-50`} onClick={onDelete}><Trash2 size={15} /></button>
     </div>
   )
@@ -213,6 +222,86 @@ function UserRow({ user, offices, onSave, onReset }: { user: ManagedUser; office
   )
 }
 
+
+
+function HolidaysAdmin() {
+  const qc = useQueryClient()
+  const { showToast } = useToast()
+  const { data, isLoading } = useQuery({ queryKey: ['admin','holidays'], queryFn: () => api<{ items: HolidayItem[] }>('/admin/holidays') })
+  const [name, setName] = useState('')
+  const [date, setDate] = useState('')
+  const create = useMutation({
+    mutationFn: () => api('/admin/holidays', { method:'POST', body: JSON.stringify({ name, date }) }),
+    onSuccess: () => { setName(''); setDate(''); qc.invalidateQueries({ queryKey: ['admin','holidays'] }); showToast('Holiday added.') },
+  })
+  const del = useMutation({
+    mutationFn: (id:number) => api(`/admin/holidays/${id}`, { method:'DELETE' }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin','holidays'] }); showToast('Holiday removed.') },
+  })
+  const items = data?.items ?? []
+  return (
+    <Section title="Holidays (excluded from ARTA working-day SLA)">
+      <p className="mb-4 text-sm text-slate-500">Weekends are excluded automatically. Add holidays/non-working days here so SLA due dates skip them.</p>
+      <form className="mb-4 flex flex-wrap gap-2" onSubmit={(e: FormEvent)=>{e.preventDefault(); if(name.trim()&&date) create.mutate()}}>
+        <input className={`${input} w-44`} type="date" value={date} onChange={(e)=>setDate(e.target.value)} />
+        <input className={`${input} min-w-56 flex-1`} placeholder="Holiday name" value={name} onChange={(e)=>setName(e.target.value)} />
+        <button className={btnPrimary} type="submit" disabled={create.isPending}><Plus size={16}/> Add</button>
+      </form>
+      {isLoading ? <p className="text-sm text-slate-500">Loading...</p> : (
+        <div className="space-y-2">{items.map(h => (
+          <div key={h.id} className="flex items-center gap-2 rounded-lg border border-slate-200 p-2 text-sm">
+            <span className="w-32 font-medium text-slate-700">{new Date(h.date).toLocaleDateString()}</span>
+            <span className="flex-1 text-slate-600">{h.name}</span>
+            <button className={`${btn} border border-red-200 bg-white text-red-700 hover:bg-red-50`} onClick={()=>{ if(confirm('Remove this holiday?')) del.mutate(h.id) }}><Trash2 size={15}/></button>
+          </div>
+        ))}{items.length===0 && <p className="text-sm text-slate-500">No holidays configured.</p>}</div>
+      )}
+    </Section>
+  )
+}
+function AuditLogAdmin() {
+  const [q, setQ] = useState('')
+  const [action, setAction] = useState('')
+  const { data, isLoading } = useQuery({
+    queryKey: ['admin', 'audit-logs', q, action],
+    queryFn: () => {
+      const params = new URLSearchParams({ page: '1', pageSize: '50' })
+      if (q.trim()) params.set('q', q.trim())
+      if (action.trim()) params.set('action', action.trim())
+      return api<{ items: AuditLogItem[]; total: number }>('/admin/audit-logs?' + params.toString())
+    },
+  })
+  const items = data?.items ?? []
+  return (
+    <Section title="Audit log (ARTA / accountability)">
+      <p className="mb-4 text-sm text-slate-500">Immutable record of key document and admin actions (who, what, when). Use this for accountability and ARTA processing-time review.</p>
+      <div className="mb-4 flex flex-wrap gap-2">
+        <input className={`${input} max-w-xs`} placeholder="Search user, action, tracking no..." value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className={`${input} max-w-xs`} placeholder="Action filter (e.g. DOCUMENT_ROUTED)" value={action} onChange={(e) => setAction(e.target.value)} />
+      </div>
+      {isLoading ? <p className="text-sm text-slate-500">Loading...</p> : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1100px] text-sm">
+            <thead><tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500"><th className="py-2 pr-2">Time</th><th className="py-2 pr-2">Actor</th><th className="py-2 pr-2">Action</th><th className="py-2 pr-2">Entity</th><th className="py-2 pr-2">Tracking no.</th><th className="py-2 pr-2">Details</th></tr></thead>
+            <tbody>
+              {items.map((log) => (
+                <tr key={log.id} className="border-b border-slate-100 align-top">
+                  <td className="py-2 pr-2 whitespace-nowrap text-slate-600">{new Date(log.createdAt).toLocaleString()}</td>
+                  <td className="py-2 pr-2 text-slate-700">{log.actorUsername || '-'}{log.actorRole ? <span className="text-slate-400"> ({log.actorRole})</span> : ''}</td>
+                  <td className="py-2 pr-2 font-medium text-slate-800">{log.action}</td>
+                  <td className="py-2 pr-2 text-slate-600">{log.entityType}{log.entityId ? ` #${log.entityId}` : ''}</td>
+                  <td className="py-2 pr-2 text-slate-700">{log.trackingNo || (log.documentId ? `Doc #${log.documentId}` : '-')}</td>
+                  <td className="py-2 pr-2 text-xs text-slate-500 max-w-md truncate" title={typeof log.details === 'string' ? log.details : JSON.stringify(log.details ?? '')}>{log.details ? JSON.stringify(log.details) : '-'}</td>
+                </tr>
+              ))}
+              {items.length === 0 && <tr><td colSpan={6} className="py-4 text-sm text-slate-500">No audit logs yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  )
+}
 export default function AdminPage() {
   const [tab, setTab] = useState<Tab>('types')
   return (
@@ -223,7 +312,7 @@ export default function AdminPage() {
       </div>
       <div className="mb-4 flex flex-wrap gap-1.5">
         {TABS.map((t) => (
-          <button key={t.key} onClick={() => setTab(t.key)} className={`rounded-lg px-3 py-2 text-sm font-medium ${tab === t.key ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-sky-50'}`}>
+          <button key={t.key} onClick={() => setTab(t.key)} className={`rounded-lg px-3 py-2 text-sm font-medium ${tab === t.key ? 'bg-sky-800 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-sky-50'}`}>
             {t.label}
           </button>
         ))}
@@ -231,6 +320,8 @@ export default function AdminPage() {
       {tab === 'types' && <DocumentTypesAdmin />}
       {tab === 'offices' && <OfficesAdmin />}
       {tab === 'users' && <UsersAdmin />}
+      {tab === 'holidays' && <HolidaysAdmin />}
+      {tab === 'audit' && <AuditLogAdmin />}
     </div>
   )
 }

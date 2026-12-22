@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useToast } from './ToastProvider'
@@ -39,6 +40,7 @@ export default function RouteDialog({
   onClose: () => void
 }) {
   const { data: offices, isLoading } = useOffices()
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { showToast } = useToast()
 
@@ -74,14 +76,14 @@ export default function RouteDialog({
   const schoolUnits = destinations.filter((office) => office.kind === 'SCHOOL')
 
   const lastRouteTo = getLastRouteTo()
+  const MAJOR_OFFICE_CODES = ['OSDS', 'ASDS', 'AOV', 'ACCOUNTING', 'BUDGET', 'SGOD']
   const quickPicks = (() => {
     const picks: Office[] = []
-    const add = (o?: Office | null) => { if (o && !picks.some(p=>p.id===o.id) && o.id !== doc.currentOfficeId) picks.push(o) }
-    add(destinations.find((o) => o.code === 'OSDS'))
+    const add = (o?: Office | null) => { if (o && !picks.some((p) => p.id === o.id) && o.id !== doc.currentOfficeId) picks.push(o) }
+    for (const code of MAJOR_OFFICE_CODES) add(destinations.find((o) => o.code === code))
     add(destinations.find((o) => o.code === 'RECORDS'))
     add(destinations.find((o) => o.id === lastRouteTo))
-    for (const o of officeUnits) { if (picks.length >= 4) break; add(o) }
-    return picks.slice(0, 4)
+    return picks.slice(0, 8)
   })()
 
   // ACTION SLIP options resolved to real offices (skip anything missing or
@@ -172,6 +174,7 @@ export default function RouteDialog({
               : 'Document forwarded successfully.'
       showToast(message)
       onClose()
+      navigate('/documents?tab=current')
     },
     onError: (err) => {
       setError(err instanceof Error ? err.message : 'Unable to route document')
@@ -286,6 +289,7 @@ export default function RouteDialog({
                     <div className="max-h-[45vh] space-y-3 overflow-y-auto rounded-lg border border-slate-200 p-3">
                       {slipGroups.map((group) => {
                         const head = group.head
+                        const isAttentionGroup = ['SGOD','CID','AOV'].includes(head?.officeCode ?? '')
                         return (
                         <div key={group.label}>
                           {head ? (
@@ -302,7 +306,7 @@ export default function RouteDialog({
                               />
                               {group.label}
                               <span className="font-normal normal-case tracking-normal text-slate-400">
-                                (route to the head)
+                                {isAttentionGroup ? '(route to chief; sub-units = attention only)' : '(route to the head)'}
                               </span>
                             </label>
                           ) : (
@@ -311,7 +315,7 @@ export default function RouteDialog({
                             </p>
                           )}
                           <div className="grid gap-1 sm:grid-cols-2">
-                            {group.options.map((option) => (
+                            {group.options.map((option) => { const subAsAttention = isAttentionGroup; return (
                               <label
                                 key={option.officeCode}
                                 className="flex items-start gap-2 rounded-md px-1.5 py-1 text-sm text-slate-700 hover:bg-slate-50"
@@ -329,20 +333,18 @@ export default function RouteDialog({
                                 <span>
                                   {option.label}
                                   <span className="ml-1 text-xs text-slate-400">
-                                    ({option.office.code})
+                                    ({option.office.code}){subAsAttention ? ' · attention' : ''}
                                   </span>
                                 </span>
                               </label>
-                            ))}
+                            )})}
                           </div>
                         </div>
                         )
                       })}
                     </div>
                     <p className="mt-1.5 text-xs text-slate-500">
-                      AOV, CID Chief, and SGOD Chief can be checked on their own when a document
-                      goes only to the head. SCHOOL HEAD is released by the Records Unit. Each
-                      checked destination receives its own tracking copy of the same document.
+                      <span className="font-medium text-slate-700">SGOD/CID/AOV:</span> the document is routed to the <span className="font-medium">Chief only</span>. Checked sub-units are saved as internal <span className="font-medium">For/Attention</span> notes (nested under the chief in tracking history), not separate DTS destinations. Other checked offices receive their own tracking copy.
                     </p>
                   </section>
 

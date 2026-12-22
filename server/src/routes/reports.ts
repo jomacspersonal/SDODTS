@@ -14,6 +14,8 @@ const REPORT_KINDS = ['received', 'routed', 'completed', 'archived'] as const
 type ReportKind = (typeof REPORT_KINDS)[number]
 
 type CountRow = { officeId: number | null; count: bigint | number }
+type TypeCountRow = { officeId: number | null; type: string | null; count: bigint | number }
+export type TypeCount = { type: string; count: number }
 type Totals = {
   received: number
   routed: number
@@ -21,6 +23,8 @@ type Totals = {
   archived: number
   onHand: number
   awaiting: number
+  receivedByType: TypeCount[]
+  routedByType: TypeCount[]
 }
 
 function parseId(raw: string): number | null {
@@ -43,7 +47,55 @@ function countsByOffice(rows: CountRow[]): Map<number, number> {
 }
 
 function emptyTotals(): Totals {
-  return { received: 0, routed: 0, completed: 0, archived: 0, onHand: 0, awaiting: 0 }
+  return {
+    received: 0,
+    routed: 0,
+    completed: 0,
+    archived: 0,
+    onHand: 0,
+    awaiting: 0,
+    receivedByType: [],
+    routedByType: [],
+  }
+}
+
+/** Group raw SQL type rows into a sorted per-office breakdown. */
+function typeCountsByOffice(rows: TypeCountRow[]): Map<number, TypeCount[]> {
+  const grouped = new Map<number, Map<string, number>>()
+  for (const row of rows) {
+    if (row.officeId === null || row.officeId === undefined) continue
+    const type = String(row.type ?? '').trim() || 'OTHERS'
+    const officeId = Number(row.officeId)
+    let byType = grouped.get(officeId)
+    if (!byType) {
+      byType = new Map<string, number>()
+      grouped.set(officeId, byType)
+    }
+    byType.set(type, (byType.get(type) ?? 0) + toCount(row.count))
+  }
+  const result = new Map<number, TypeCount[]>()
+  for (const [officeId, byType] of grouped) {
+    result.set(
+      officeId,
+      [...byType]
+        .map(([type, count]) => ({ type, count }))
+        .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type))
+    )
+  }
+  return result
+}
+
+/** Merge each office breakdown into one division-wide breakdown. */
+function mergeTypeCounts(maps: Map<number, TypeCount[]>[]): TypeCount[] {
+  const merged = new Map<string, number>()
+  for (const map of maps) {
+    for (const counts of map.values()) {
+      for (const { type, count } of counts) merged.set(type, (merged.get(type) ?? 0) + count)
+    }
+  }
+  return [...merged]
+    .map(([type, count]) => ({ type, count }))
+    .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type))
 }
 
 type MonthlyRawRow = { label: string | null; month: number | bigint; count: bigint | number }
@@ -66,6 +118,7 @@ const STATUS_LABELS: Record<string, string> = {
   UNSIGNED: 'Unsigned',
   UNSIGNED_FOR_PROCESSING: 'Unsigned for processing',
   FOR_SIGNATURE_APPROVAL: 'For signature / approval',
+  FOR_APPROPRIATE_ACTION: 'For appropriate action',
   WITH_INSTRUCTION: 'With instruction',
   IN_TRANSIT: 'In transit',
 }
@@ -78,6 +131,7 @@ const STATUS_ORDER = [
   'UNSIGNED',
   'UNSIGNED_FOR_PROCESSING',
   'FOR_SIGNATURE_APPROVAL',
+  'FOR_APPROPRIATE_ACTION',
   'WITH_INSTRUCTION',
   'IN_TRANSIT',
 ]
@@ -336,8 +390,16 @@ reportsRouter.get('/offices', async (req, res) => {
 
   const idList = Prisma.join(ids)
 
-  const [receivedRows, routedRows, completedRows, archivedRows, onHandRows, awaitingRows] =
-    await Promise.all([
+  const [
+    receivedRows,
+    routedRows,
+    completedRows,
+    archivedRows,
+    onHandRows,
+    awaitingRows,
+    receivedTypeRows,
+    routedTypeRows,
+  ] = await Promise.all([
       prisma.$queryRaw<CountRow[]>`
         SELECT officeId, COUNT(DISTINCT documentId) AS count
         FROM (
@@ -388,6 +450,34 @@ reportsRouter.get('/offices', async (req, res) => {
           AND status NOT IN ('COMPLETED', 'ARCHIVED')
         GROUP BY currentOfficeId
       `,
+      prisma.$queryRaw<TypeCountRow[]>`
+        SELECT officeId, label AS type, COUNT(DISTINCT documentId) AS count
+        FROM (
+          SELECT e.toOfficeId AS officeId, e.documentId,
+                 COALESCE(NULLIF(TRIM(d.docType), ''), 'OTHERS') AS label
+          FROM document_events e
+          JOIN documents d ON d.id = e.documentId
+          WHERE e.action = 'RECEIVED' AND e.toOfficeId IN (${idList})
+          UNION
+          SELECT e.toOfficeId AS officeId, e.documentId,
+                 COALESCE(NULLIF(TRIM(d.docType), ''), 'OTHERS') AS label
+          FROM document_events e
+          JOIN documents d ON d.id = e.documentId
+          WHERE e.action = 'ROUTED'
+            AND e.toOfficeId IN (${idList})
+            AND d.pendingReceipt = false
+        ) AS receipts
+        GROUP BY officeId, label
+      `,
+      prisma.$queryRaw<TypeCountRow[]>`
+        SELECT e.fromOfficeId AS officeId,
+               COALESCE(NULLIF(TRIM(d.docType), ''), 'OTHERS') AS type,
+               COUNT(DISTINCT e.documentId) AS count
+        FROM document_events e
+        JOIN documents d ON d.id = e.documentId
+        WHERE e.action = 'ROUTED' AND e.fromOfficeId IN (${idList})
+        GROUP BY e.fromOfficeId, COALESCE(NULLIF(TRIM(d.docType), ''), 'OTHERS')
+      `,
     ])
 
   const received = countsByOffice(receivedRows)
@@ -396,8 +486,12 @@ reportsRouter.get('/offices', async (req, res) => {
   const archived = countsByOffice(archivedRows)
   const onHand = countsByOffice(onHandRows)
   const awaiting = countsByOffice(awaitingRows)
+  const receivedTypes = typeCountsByOffice(receivedTypeRows)
+  const routedTypes = typeCountsByOffice(routedTypeRows)
 
   const totals = emptyTotals()
+  totals.receivedByType = mergeTypeCounts([receivedTypes])
+  totals.routedByType = mergeTypeCounts([routedTypes])
   const summaries = offices.map((office) => {
     const summary = {
       ...office,
@@ -407,6 +501,8 @@ reportsRouter.get('/offices', async (req, res) => {
       archived: archived.get(office.id) ?? 0,
       onHand: onHand.get(office.id) ?? 0,
       awaiting: awaiting.get(office.id) ?? 0,
+      receivedByType: receivedTypes.get(office.id) ?? [],
+      routedByType: routedTypes.get(office.id) ?? [],
     }
     totals.received += summary.received
     totals.routed += summary.routed
@@ -444,6 +540,8 @@ reportsRouter.get('/offices/:id/documents', async (req, res) => {
     res.status(404).json({ error: 'Office not found' })
     return
   }
+
+  const docType = String(req.query.docType ?? '').trim()
 
   const requestedKind = String(req.query.kind ?? 'received')
   if (!REPORT_KINDS.includes(requestedKind as ReportKind)) {
@@ -487,6 +585,8 @@ reportsRouter.get('/offices/:id/documents', async (req, res) => {
     eventFilter = { action: 'ARCHIVED', fromOfficeId: officeId }
     where = { events: { some: eventFilter } }
   }
+
+  if (docType) where = { AND: [where, { docType }] }
 
   const [total, items] = await prisma.$transaction([
     prisma.document.count({ where }),

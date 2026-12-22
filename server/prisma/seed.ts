@@ -292,21 +292,52 @@ async function main() {
   const adminUser = await prisma.user.findUniqueOrThrow({ where: { username: 'admin' } })
   const recordsUser = await prisma.user.findUniqueOrThrow({ where: { username: 'records' } })
 
-  // Document types (managed by super admin). Seed the defaults if missing.
-  const DEFAULT_DOC_TYPES = [
-    'DIVISION ADVISORY','COMMUNICATION/REQUEST','CERTIFICATE','DIVISION MEMO','ASSIGNMENT ORDER','CHECK',
-    'FIDELITY BOND','FORM 6','ICT RELATED','INDORSEMENT','ITINERARY OF TRAVEL','L&D','LEGAL MATTERS',
-    'MOA','NOSA','NOSI','OFFICE MEMO','PAYROLL RELATED','POW','PPMP / APP','PROCUREMENT OF GOODS',
-    'PROPOSAL','PROVIDENT LOAN/FUND','RCA','REALIGNMENT','REGIONAL ADVISORY','REGIONAL MEMO',
-    'REINSTATEMENT','RETIREMENT / SEPARATION','SPECIAL ORDER','TRAVEL ORDER [ABROAD]','TRAVEL ORDER [LOCAL]',
-    'TRIP TICKET','VOUCHER','ADMIN RELATED','OTHERS',
+  // Document types (managed by super admin). Seed defaults / apply ARTA SLA presets.
+  // slaDays is calendar days for now (working-day/holiday calendar can be added later).
+  const DEFAULT_DOC_TYPES: Array<{ name: string; slaDays: number | null }> = [
+    { name: 'DIVISION ADVISORY', slaDays: 3 },
+    { name: 'COMMUNICATION/REQUEST', slaDays: 3 },
+    { name: 'CERTIFICATE', slaDays: 3 },
+    { name: 'DIVISION MEMO', slaDays: 3 },
+    { name: 'ASSIGNMENT ORDER', slaDays: 3 },
+    { name: 'CHECK', slaDays: 7 },
+    { name: 'FIDELITY BOND', slaDays: null },
+    { name: 'FORM 6', slaDays: 3 },
+    { name: 'ICT RELATED', slaDays: null }, // case-dependent
+    { name: 'INDORSEMENT', slaDays: 3 },
+    { name: 'ITINERARY OF TRAVEL', slaDays: 3 },
+    { name: 'L&D', slaDays: null }, // case-dependent
+    { name: 'LEGAL MATTERS', slaDays: null }, // case-dependent
+    { name: 'MOA', slaDays: 7 },
+    { name: 'NOSA', slaDays: 7 },
+    { name: 'NOSI', slaDays: 7 },
+    { name: 'OFFICE MEMO', slaDays: 3 },
+    { name: 'PAYROLL RELATED', slaDays: 7 },
+    { name: 'POW', slaDays: null },
+    { name: 'PPMP / APP', slaDays: 7 },
+    { name: 'PROCUREMENT OF GOODS', slaDays: 7 },
+    { name: 'PROPOSAL', slaDays: null },
+    { name: 'PROVIDENT LOAN/FUND', slaDays: null },
+    { name: 'RCA', slaDays: null },
+    { name: 'REALIGNMENT', slaDays: null },
+    { name: 'REGIONAL ADVISORY', slaDays: 3 },
+    { name: 'REGIONAL MEMO', slaDays: 3 },
+    { name: 'REINSTATEMENT', slaDays: 7 },
+    { name: 'RETIREMENT / SEPARATION', slaDays: 7 },
+    { name: 'SPECIAL ORDER', slaDays: 7 }, // Special Order / COC
+    { name: 'TRAVEL ORDER [ABROAD]', slaDays: 7 },
+    { name: 'TRAVEL ORDER [LOCAL]', slaDays: 3 },
+    { name: 'TRIP TICKET', slaDays: 3 },
+    { name: 'VOUCHER', slaDays: 7 },
+    { name: 'ADMIN RELATED', slaDays: null },
+    { name: 'OTHERS', slaDays: null }, // for assessment
   ]
   for (let i = 0; i < DEFAULT_DOC_TYPES.length; i++) {
-    const name = DEFAULT_DOC_TYPES[i]
+    const item = DEFAULT_DOC_TYPES[i]
     await prisma.documentType.upsert({
-      where: { name },
-      update: {},
-      create: { name, sortOrder: (i + 1) * 10, active: true },
+      where: { name: item.name },
+      update: { slaDays: item.slaDays },
+      create: { name: item.name, sortOrder: (i + 1) * 10, active: true, slaDays: item.slaDays },
     })
   }
 

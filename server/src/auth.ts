@@ -11,6 +11,7 @@ export type SessionUser = {
   fullName: string
   role: string
   officeId: number | null
+  mustChangePassword: boolean
 }
 
 declare global {

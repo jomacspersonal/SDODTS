@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { prisma } from '../db.js'
 import { hashPassword, requireAuth, requireSuperAdmin } from '../auth.js'
+import { writeAuditLog } from '../audit.js'
 
 export const adminRouter = Router()
 adminRouter.use(requireAuth, requireSuperAdmin)
@@ -58,9 +59,16 @@ adminRouter.post('/document-types', async (req, res) => {
     return
   }
   const max = await prisma.documentType.aggregate({ _max: { sortOrder: true } })
+  const slaDaysRaw = req.body?.slaDays
+  const slaDays = slaDaysRaw === '' || slaDaysRaw === null || slaDaysRaw === undefined ? null : Number(slaDaysRaw)
+  if (slaDays !== null && (!Number.isInteger(slaDays) || slaDays < 1 || slaDays > 365)) {
+    res.status(400).json({ error: 'SLA days must be a whole number from 1 to 365' })
+    return
+  }
   const item = await prisma.documentType.create({
-    data: { name, sortOrder: (max._max.sortOrder ?? 0) + 10, active: true },
+    data: { name, sortOrder: (max._max.sortOrder ?? 0) + 10, active: true, slaDays },
   })
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_TYPE_CREATED', entityType: 'document_type', entityId: item.id, details: { name: item.name, slaDays: item.slaDays } })
   res.json({ item })
 })
 
@@ -70,7 +78,12 @@ adminRouter.patch('/document-types/:id', async (req, res) => {
     res.status(400).json({ error: 'Invalid id' })
     return
   }
-  const data: { name?: string; active?: boolean; sortOrder?: number } = {}
+  const before = await prisma.documentType.findUnique({ where: { id } })
+  if (!before) {
+    res.status(404).json({ error: 'Document type not found' })
+    return
+  }
+  const data: { name?: string; active?: boolean; sortOrder?: number; slaDays?: number | null } = {}
   if (req.body?.name !== undefined) {
     const name = asString(req.body.name)
     if (!name) {
@@ -81,13 +94,19 @@ adminRouter.patch('/document-types/:id', async (req, res) => {
   }
   if (req.body?.active !== undefined) data.active = Boolean(req.body.active)
   if (req.body?.sortOrder !== undefined) data.sortOrder = Number(req.body.sortOrder) || 0
-
-  try {
-    const item = await prisma.documentType.update({ where: { id }, data })
-    res.json({ item })
-  } catch {
-    res.status(404).json({ error: 'Document type not found' })
+  if (req.body?.slaDays !== undefined) {
+    const raw = req.body.slaDays
+    const slaDays = raw === '' || raw === null ? null : Number(raw)
+    if (slaDays !== null && (!Number.isInteger(slaDays) || slaDays < 1 || slaDays > 365)) {
+      res.status(400).json({ error: 'SLA days must be a whole number from 1 to 365' })
+      return
+    }
+    data.slaDays = slaDays
   }
+
+  const item = await prisma.documentType.update({ where: { id }, data })
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_TYPE_UPDATED', entityType: 'document_type', entityId: item.id, details: { before, after: item } })
+  res.json({ item })
 })
 
 adminRouter.delete('/document-types/:id', async (req, res) => {
@@ -97,7 +116,9 @@ adminRouter.delete('/document-types/:id', async (req, res) => {
     return
   }
   try {
+    const before = await prisma.documentType.findUnique({ where: { id } })
     await prisma.documentType.delete({ where: { id } })
+    await writeAuditLog(prisma, req, { action: 'DOCUMENT_TYPE_DELETED', entityType: 'document_type', entityId: id, details: { before } })
     res.json({ ok: true })
   } catch {
     res.status(404).json({ error: 'Document type not found' })
@@ -138,6 +159,7 @@ adminRouter.post('/offices', async (req, res) => {
     data: { code, name, kind, color, parentId, routable, active },
     select: officeSelect,
   })
+  await writeAuditLog(prisma, req, { action: 'OFFICE_CREATED', entityType: 'office', entityId: office.id, details: { office } })
   res.json({ office })
 })
 
@@ -145,6 +167,11 @@ adminRouter.patch('/offices/:id', async (req, res) => {
   const id = parseId(req.params.id)
   if (!id) {
     res.status(400).json({ error: 'Invalid id' })
+    return
+  }
+  const before = await prisma.office.findUnique({ where: { id }, select: officeSelect })
+  if (!before) {
+    res.status(404).json({ error: 'Office not found' })
     return
   }
   const data: Record<string, unknown> = {}
@@ -161,12 +188,9 @@ adminRouter.patch('/offices/:id', async (req, res) => {
     return
   }
 
-  try {
-    const office = await prisma.office.update({ where: { id }, data, select: officeSelect })
-    res.json({ office })
-  } catch {
-    res.status(404).json({ error: 'Office not found' })
-  }
+  const office = await prisma.office.update({ where: { id }, data, select: officeSelect })
+  await writeAuditLog(prisma, req, { action: 'OFFICE_UPDATED', entityType: 'office', entityId: office.id, details: { before, after: office } })
+  res.json({ office })
 })
 
 // ---- Users ----
@@ -214,9 +238,11 @@ adminRouter.post('/users', async (req, res) => {
       role,
       officeId,
       active,
+      mustChangePassword: true,
     },
     select: userSelect,
   })
+  await writeAuditLog(prisma, req, { action: 'USER_CREATED', entityType: 'user', entityId: user.id, details: { username: user.username, fullName: user.fullName, role: user.role, officeId: user.officeId, active: user.active } })
   res.json({ user })
 })
 
@@ -224,6 +250,11 @@ adminRouter.patch('/users/:id', async (req, res) => {
   const id = parseId(req.params.id)
   if (!id) {
     res.status(400).json({ error: 'Invalid id' })
+    return
+  }
+  const before = await prisma.user.findUnique({ where: { id }, select: userSelect })
+  if (!before) {
+    res.status(404).json({ error: 'User not found' })
     return
   }
   const data: Record<string, unknown> = {}
@@ -244,12 +275,9 @@ adminRouter.patch('/users/:id', async (req, res) => {
     return
   }
 
-  try {
-    const user = await prisma.user.update({ where: { id }, data, select: userSelect })
-    res.json({ user })
-  } catch {
-    res.status(404).json({ error: 'User not found' })
-  }
+  const user = await prisma.user.update({ where: { id }, data, select: userSelect })
+  await writeAuditLog(prisma, req, { action: 'USER_UPDATED', entityType: 'user', entityId: user.id, details: { before, after: user } })
+  res.json({ user })
 })
 
 adminRouter.post('/users/:id/reset-password', async (req, res) => {
@@ -263,13 +291,75 @@ adminRouter.post('/users/:id/reset-password', async (req, res) => {
     res.status(400).json({ error: 'Password must be at least 6 characters' })
     return
   }
-  try {
-    await prisma.user.update({
-      where: { id },
-      data: { passwordHash: await hashPassword(password) },
-    })
-    res.json({ ok: true })
-  } catch {
+  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, username: true } })
+  if (!user) {
     res.status(404).json({ error: 'User not found' })
+    return
   }
+  await prisma.user.update({
+    where: { id },
+    data: { passwordHash: await hashPassword(password), mustChangePassword: true },
+  })
+  await writeAuditLog(prisma, req, { action: 'USER_PASSWORD_RESET', entityType: 'user', entityId: id, details: { username: user.username } })
+  res.json({ ok: true })
+})
+
+
+// ---- Holidays (for ARTA working-day SLA) ----
+
+adminRouter.get('/holidays', async (_req, res) => {
+  const items = await (prisma as any).holiday.findMany({ orderBy: { date: 'asc' } })
+  res.json({ items })
+})
+
+adminRouter.post('/holidays', async (req, res) => {
+  const name = asString(req.body?.name)
+  const dateRaw = asString(req.body?.date)
+  if (!name || !dateRaw) { res.status(400).json({ error: 'Holiday name and date are required' }); return }
+  const date = new Date(dateRaw)
+  if (Number.isNaN(date.getTime())) { res.status(400).json({ error: 'Invalid date' }); return }
+  const item = await (prisma as any).holiday.create({ data: { name, date } })
+  await writeAuditLog(prisma, req, { action: 'HOLIDAY_CREATED', entityType: 'holiday', entityId: item.id, details: { name: item.name, date: item.date } })
+  res.json({ item })
+})
+
+adminRouter.delete('/holidays/:id', async (req, res) => {
+  const id = parseId(req.params.id)
+  if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
+  const before = await (prisma as any).holiday.findUnique({ where: { id } })
+  if (!before) { res.status(404).json({ error: 'Holiday not found' }); return }
+  await (prisma as any).holiday.delete({ where: { id } })
+  await writeAuditLog(prisma, req, { action: 'HOLIDAY_DELETED', entityType: 'holiday', entityId: id, details: { before } })
+  res.json({ ok: true })
+})
+// ---- Audit logs ----
+
+adminRouter.get('/audit-logs', async (req, res) => {
+  const page = Math.max(1, Number(req.query.page ?? '1') || 1)
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? '25') || 25))
+  const q = asString(req.query.q)
+  const action = asString(req.query.action)
+  const entityType = asString(req.query.entityType)
+
+  const where: any = {}
+  if (action) where.action = action
+  if (entityType) where.entityType = entityType
+  if (q) {
+    where.OR = [
+      { action: { contains: q } },
+      { entityType: { contains: q } },
+      { actorUsername: { contains: q } },
+      { trackingNo: { contains: q } },
+    ]
+    const n = Number(q)
+    if (Number.isInteger(n) && n > 0) {
+      where.OR.push({ id: n }, { documentId: n }, { entityId: n }, { actorUserId: n })
+    }
+  }
+
+  const [items, total] = await Promise.all([
+    prisma.auditLog.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.auditLog.count({ where }),
+  ])
+  res.json({ items, total, page, pageSize })
 })

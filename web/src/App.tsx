@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import Layout from './components/Layout'
-import ProtectedRoute from './components/ProtectedRoute'
+import ProtectedRoute, { PasswordGate } from './components/ProtectedRoute'
 import { ToastProvider } from './components/ToastProvider'
 import DashboardPage from './pages/DashboardPage'
 import DocumentDetailPage from './pages/DocumentDetailPage'
@@ -13,6 +13,7 @@ import OfficeReportPage from './pages/OfficeReportPage'
 import ReportsPage from './pages/ReportsPage'
 import AdminPage from './pages/AdminPage'
 import NotificationsPage from './pages/NotificationsPage'
+import ChangePasswordPage from './pages/ChangePasswordPage'
 
 export default function App() {
   return (
@@ -20,18 +21,21 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route element={<ProtectedRoute />}>
-        <Route element={<Layout />}>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/reports" element={<MonthlyReportPage />} />
-          <Route path="/reports/offices" element={<ReportsPage />} />
-          <Route path="/reports/offices/:id" element={<OfficeReportPage />} />
-          <Route path="/documents" element={<DocumentsPage />} />
-          <Route path="/documents/new" element={<NewDocumentPage />} />
-          <Route path="/documents/:id" element={<DocumentDetailPage />} />
-          <Route path="/admin" element={<AdminPage />} />
-          <Route path="/notifications" element={<NotificationsPage />} />
+        <Route element={<PasswordGate />}>
+          <Route path="/change-password" element={<ChangePasswordPage />} />
+          <Route element={<Layout />}>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/reports" element={<MonthlyReportPage />} />
+            <Route path="/reports/offices" element={<ReportsPage />} />
+            <Route path="/reports/offices/:id" element={<OfficeReportPage />} />
+            <Route path="/documents" element={<DocumentsPage />} />
+            <Route path="/documents/new" element={<NewDocumentPage />} />
+            <Route path="/documents/:id" element={<DocumentDetailPage />} />
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path="/notifications" element={<NotificationsPage />} />
+          </Route>
+          <Route path="/documents/:id/print" element={<DocumentPrintPage />} />
         </Route>
-        <Route path="/documents/:id/print" element={<DocumentPrintPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

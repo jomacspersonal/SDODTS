@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, CheckCircle2, Copy, FileText, Inbox, Plus, Search, Send, Trash2 } from 'lucide-react'
 import OfficeBadge from '../components/OfficeBadge'
 import RouteDialog from '../components/RouteDialog'
 import StatusBadge from '../components/StatusBadge'
+import SlaBadge from '../components/SlaBadge'
 
 function OverdueBadge({ arrivedAt, status, pendingReceipt }: { arrivedAt?: string; status: string; pendingReceipt?: boolean }) {
   if (!arrivedAt || status === 'COMPLETED' || status === 'ARCHIVED') return null
@@ -72,6 +73,7 @@ const SORT_OPTIONS = [
 ] as const
 
 export default function DocumentsPage() {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const rawTab = params.get('tab')
   const tab: DocumentTab = DOCUMENT_TABS.some((entry) => entry.value === rawTab)
@@ -133,7 +135,7 @@ export default function DocumentsPage() {
   const receiveMutation = useMutation({
     mutationFn: ({ id, remarks }: { id: number; remarks: string }) =>
       api(`/documents/${id}/receive`, { method: 'POST', body: JSON.stringify({ remarks: remarks || undefined }) }),
-    onSuccess: () => { afterAction(); setConfirmReceive(null); setReceiveRemarks(''); showToast('Document received.') },
+    onSuccess: () => { afterAction(); setConfirmReceive(null); setReceiveRemarks(''); showToast('Document received.'); navigate('/') },
   })
 
   const bulkReceiveMutation = useMutation({
@@ -207,16 +209,19 @@ export default function DocumentsPage() {
   // On the Current tab the office is obviously the logged-in one, so the
   // column is redundant.
   const showOfficeColumn = tab !== 'current'
-  const columns = [
-    'Tracking no.',
-    'Date',
-    'Type',
-    'Subject',
-    ...(showOfficeColumn ? [tab === 'routed' ? 'Destination(s)' : 'Current office'] : []),
-    'Status',
-    'Value',
-    '',
-  ]
+  const columns = tab === 'current'
+    ? ['Tracking no.', 'Document type', 'Subject', 'Details', 'Created by', 'Status', 'Date received/created', '']
+    : [
+        ...(tab === 'incoming' ? [''] : []),
+        'Tracking no.',
+        'Date',
+        'Type',
+        'Subject',
+        ...(showOfficeColumn ? [tab === 'routed' ? 'Destination(s)' : 'Current office'] : []),
+        'Status',
+        'Value',
+        '',
+      ]
 
   return (
     <div>
@@ -430,52 +435,84 @@ export default function DocumentsPage() {
                       </button>
                     </div>
                   </td>
-                  <td className="border-b border-slate-100 px-3 py-3 align-top text-slate-600">
-                    <div>{fmtDate(doc.docDate)}</div>
-                    {doc.arrivedAt && tab !== 'completed' && (
-                      <div className="mt-1 text-[11px] text-slate-400">Stayed: {fmtDuration(doc.arrivedAt)}</div>
-                    )}
-                  </td>
-                  <td className="border-b border-slate-100 px-3 py-3 align-top">
-                    <span className="inline-flex rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">
-                      {doc.docType || '—'}
-                    </span>
-                  </td>
-                  <td className="max-w-md border-b border-slate-100 px-3 py-3 align-top leading-6 text-slate-700">
-                    <Link to={`/documents/${doc.id}`} className="hover:text-sky-800 hover:underline">
-                      {doc.subject}
-                    </Link>
-                  </td>
-                  {showOfficeColumn && (
-                    <td className="border-b border-slate-100 px-3 py-3 align-top">
-                      {tab === 'routed' && (doc.destinations?.length ?? 0) > 1 ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {doc.destinations!.map((destination) => (
-                            <Link
-                              key={destination.documentId}
-                              to={`/documents/${destination.documentId}`}
-                              title={`${destination.office?.name ?? 'Unknown office'} — ${
-                                STATUS_LABELS[destination.status]
-                              }`}
-                            >
-                              <OfficeBadge office={destination.office} />
-                            </Link>
-                          ))}
+                  {tab === 'current' ? (
+                    <>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top">
+                        <span className="inline-flex rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">{doc.docType || '-'}</span>
+                      </td>
+                      <td className="max-w-md border-b border-slate-100 px-3 py-3 align-top leading-6 text-slate-700">
+                        <Link to={`/documents/${doc.id}`} className="hover:text-sky-800 hover:underline">{doc.subject}</Link>
+                      </td>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top text-slate-600 max-w-[260px]">
+                        <div className="truncate" title={doc.content || ''}>{doc.content || '-'}</div>
+                      </td>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top text-slate-600">{doc.createdBy?.fullName || '-'}</td>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top">
+                        <div className="flex flex-col gap-1">
+                          <StatusBadge status={doc.status} />
+                          <OverdueBadge arrivedAt={doc.arrivedAt} status={doc.status} pendingReceipt={doc.pendingReceipt} />
+                          <SlaBadge sla={doc.sla} />
                         </div>
-                      ) : (
-                        <OfficeBadge office={doc.currentOffice} />
+                      </td>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top text-slate-600">
+                        <div>{fmtDate(doc.arrivedAt || doc.createdAt)}</div>
+                        <div className="mt-1 text-[11px] text-slate-400">{doc.arrivedAt ? `Received/arrived: ${fmtDate(doc.arrivedAt)}` : `Created: ${fmtDate(doc.createdAt)}`}</div>
+                        {doc.arrivedAt && <div className="mt-1 text-[11px] text-slate-400">Stayed: {fmtDuration(doc.arrivedAt)}</div>}
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top text-slate-600">
+                        <div>{fmtDate(doc.docDate)}</div>
+                        {doc.arrivedAt && tab !== 'completed' && (
+                          <div className="mt-1 text-[11px] text-slate-400">Stayed: {fmtDuration(doc.arrivedAt)}</div>
+                        )}
+                      </td>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top">
+                        <span className="inline-flex rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">
+                          {doc.docType || '-'}
+                        </span>
+                      </td>
+                      <td className="max-w-md border-b border-slate-100 px-3 py-3 align-top leading-6 text-slate-700">
+                        <Link to={`/documents/${doc.id}`} className="hover:text-sky-800 hover:underline">
+                          {doc.subject}
+                        </Link>
+                      </td>
+                      {showOfficeColumn && (
+                        <td className="border-b border-slate-100 px-3 py-3 align-top">
+                          {tab === 'routed' && (doc.destinations?.length ?? 0) > 1 ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {doc.destinations!.map((destination) => (
+                                <Link
+                                  key={destination.documentId}
+                                  to={`/documents/${destination.documentId}`}
+                                  title={`${destination.office?.name ?? 'Unknown office'} - ${STATUS_LABELS[destination.status]}`}
+                                >
+                                  <OfficeBadge office={destination.office} />
+                                </Link>
+                              ))}
+                            </div>
+                          ) : (
+                            <OfficeBadge office={doc.currentOffice} />
+                          )}
+                        </td>
                       )}
-                    </td>
+                    </>
                   )}
-                  <td className="border-b border-slate-100 px-3 py-3 align-top">
-                    <div className="flex flex-col gap-1">
-                      <StatusBadge status={tab === 'routed' ? routeStatus(doc) : doc.status} />
-                      <OverdueBadge arrivedAt={doc.arrivedAt} status={doc.status} pendingReceipt={doc.pendingReceipt} />
-                    </div>
-                  </td>
-                  <td className="border-b border-slate-100 px-3 py-3 text-right align-top tabular-nums text-slate-700">
-                    {fmtMoney(doc.value)}
-                  </td>
+                  {tab !== 'current' && (
+                    <>
+                      <td className="border-b border-slate-100 px-3 py-3 align-top">
+                        <div className="flex flex-col gap-1">
+                          <StatusBadge status={tab === 'routed' ? routeStatus(doc) : doc.status} />
+                          <OverdueBadge arrivedAt={doc.arrivedAt} status={doc.status} pendingReceipt={doc.pendingReceipt} />
+                          <SlaBadge sla={doc.sla} />
+                        </div>
+                      </td>
+                      <td className="border-b border-slate-100 px-3 py-3 text-right align-top tabular-nums text-slate-700">
+                        {fmtMoney(doc.value)}
+                      </td>
+                    </>
+                  )}
                   <td className="border-b border-slate-100 px-3 py-3 align-top">
                     <div className="flex items-center justify-end gap-1">
                       {tab === 'incoming' && (
