@@ -465,7 +465,9 @@ documentsRouter.get('/:id', async (req, res) => {
     const toOffices = [event.toOffice, ...extra.map((e) => e.toOffice)]
       .filter((o): o is NonNullable<typeof o> => Boolean(o))
       .filter((o, i, arr) => arr.findIndex((x) => x.id === o.id) === i)
-    return { ...event, toOffices }
+    const attentionTo = [...readInstructions((event as any).attentionTo), ...extra.flatMap((e) => readInstructions((e as any).attentionTo))]
+      .filter((v, i, a) => a.indexOf(v) === i)
+    return { ...event, toOffices, ...(attentionTo.length ? { attentionTo } : {}) }
   })
 
   const relatedCopies = [document, ...siblings]
