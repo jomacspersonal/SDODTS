@@ -9,6 +9,7 @@ type OfficeSeed = {
   kind: 'DIVISION_OFFICE' | 'SCHOOL'
   color: string
   parent?: string
+  routable?: boolean
 }
 
 // OSDS and the units directly under it, plus the sub-units under AOV, CID, and
@@ -26,6 +27,7 @@ const DIVISION_OFFICES: OfficeSeed[] = [
   { code: 'CID', name: 'Curriculum Implementation Division', kind: 'DIVISION_OFFICE', color: '#ef4444', parent: 'OSDS' },
   { code: 'SGOD', name: 'School Governance and Operations Division', kind: 'DIVISION_OFFICE', color: '#ec4899', parent: 'OSDS' },
 
+  // AOV sub-units are real DTS destinations for normal routing.
   { code: 'PERSONNEL', name: 'Human Resource Management (HR)', kind: 'DIVISION_OFFICE', color: '#f97316', parent: 'AOV' },
   { code: 'SUPPLY', name: 'Property & Supply', kind: 'DIVISION_OFFICE', color: '#0d9488', parent: 'AOV' },
   { code: 'RECORDS', name: 'Records Unit', kind: 'DIVISION_OFFICE', color: '#64748b', parent: 'AOV' },
@@ -33,20 +35,22 @@ const DIVISION_OFFICES: OfficeSeed[] = [
   { code: 'PROCUREMENT', name: 'Procurement Unit', kind: 'DIVISION_OFFICE', color: '#84cc16', parent: 'AOV' },
   { code: 'PAYROLL', name: 'Payroll Unit', kind: 'DIVISION_OFFICE', color: '#eab308', parent: 'ACCOUNTING' },
 
-  { code: 'CID-EPS', name: 'Education Program Supervisor (CID)', kind: 'DIVISION_OFFICE', color: '#f43f5e', parent: 'CID' },
-  { code: 'LRMDS', name: 'Learning Resource Management and Development System', kind: 'DIVISION_OFFICE', color: '#f87171', parent: 'CID' },
-  { code: 'ALS', name: 'Alternative Learning System', kind: 'DIVISION_OFFICE', color: '#fb7185', parent: 'CID' },
-  { code: 'PSDS', name: 'Public Schools District Supervisor', kind: 'DIVISION_OFFICE', color: '#fda4af', parent: 'CID' },
+  // CID/SGOD sub-units are not active DTS destinations; action-slip uses attention metadata.
+  { code: 'CID-EPS', name: 'Education Program Supervisor (CID)', kind: 'DIVISION_OFFICE', color: '#f43f5e', parent: 'CID', routable: false },
+  { code: 'LRMDS', name: 'Learning Resource Management and Development System', kind: 'DIVISION_OFFICE', color: '#f87171', parent: 'CID', routable: false },
+  { code: 'ALS', name: 'Alternative Learning System', kind: 'DIVISION_OFFICE', color: '#fb7185', parent: 'CID', routable: false },
+  { code: 'PSDS', name: 'Public Schools District Supervisor', kind: 'DIVISION_OFFICE', color: '#fda4af', parent: 'CID', routable: false },
 
-  { code: 'SGOD-EPS', name: 'Education Program Supervisor (SGOD)', kind: 'DIVISION_OFFICE', color: '#db2777', parent: 'SGOD' },
-  { code: 'PLANNING', name: 'Planning & Research', kind: 'DIVISION_OFFICE', color: '#be185d', parent: 'SGOD' },
-  { code: 'ME', name: 'Monitoring & Evaluation', kind: 'DIVISION_OFFICE', color: '#9d174d', parent: 'SGOD' },
-  { code: 'HRD', name: 'Human Resource Development', kind: 'DIVISION_OFFICE', color: '#831843', parent: 'SGOD' },
-  { code: 'SOC_MOB', name: 'Social Mobilization', kind: 'DIVISION_OFFICE', color: '#f472b6', parent: 'SGOD' },
-  { code: 'EDUC_FAC', name: 'Educational Facilities', kind: 'DIVISION_OFFICE', color: '#f9a8d4', parent: 'SGOD' },
-  { code: 'DRRM', name: 'Disaster Risk Reduction and Management', kind: 'DIVISION_OFFICE', color: '#fb923c', parent: 'SGOD' },
-  { code: 'SCHOOL_HEALTH', name: 'School Health and Nutrition', kind: 'DIVISION_OFFICE', color: '#fbbf24', parent: 'SGOD' },
-  { code: 'YOUTH', name: 'Youth Formation', kind: 'DIVISION_OFFICE', color: '#a3e635', parent: 'SGOD' },
+  { code: 'SGOD-EPS', name: 'Education Program Supervisor (SGOD)', kind: 'DIVISION_OFFICE', color: '#db2777', parent: 'SGOD', routable: false },
+  { code: 'PLANNING', name: 'Planning & Research', kind: 'DIVISION_OFFICE', color: '#be185d', parent: 'SGOD', routable: false },
+  { code: 'ME', name: 'Monitoring & Evaluation', kind: 'DIVISION_OFFICE', color: '#9d174d', parent: 'SGOD', routable: false },
+  { code: 'HRD', name: 'Human Resource Development', kind: 'DIVISION_OFFICE', color: '#831843', parent: 'SGOD', routable: false },
+  { code: 'SOC_MOB', name: 'Social Mobilization', kind: 'DIVISION_OFFICE', color: '#f472b6', parent: 'SGOD', routable: false },
+  { code: 'EDUC_FAC', name: 'Educational Facilities', kind: 'DIVISION_OFFICE', color: '#f9a8d4', parent: 'SGOD', routable: false },
+  { code: 'DRRM', name: 'Disaster Risk Reduction and Management', kind: 'DIVISION_OFFICE', color: '#fb923c', parent: 'SGOD', routable: false },
+  { code: 'SCHOOL_HEALTH', name: 'School Health and Nutrition', kind: 'DIVISION_OFFICE', color: '#fbbf24', parent: 'SGOD', routable: false },
+  { code: 'YOUTH', name: 'Youth Formation', kind: 'DIVISION_OFFICE', color: '#a3e635', parent: 'SGOD', routable: false },
+  { code: 'LEARNER_WELLNESS', name: 'Learner Wellness Officer', kind: 'DIVISION_OFFICE', color: '#a855f7', parent: 'SGOD', routable: false },
 ]
 
 const SCHOOL_NAMES = [
@@ -171,10 +175,11 @@ async function main() {
     // `parent` is a code, not a column — strip it before the upsert and link
     // parents in a second pass so every parent already exists.
     const { parent: _parent, ...fields } = office
+    const data = { ...fields, routable: fields.routable ?? true, active: true }
     await prisma.office.upsert({
       where: { code: office.code },
-      update: { name: fields.name, kind: fields.kind, color: fields.color },
-      create: fields,
+      update: { name: data.name, kind: data.kind, color: data.color, routable: data.routable, active: data.active },
+      create: data,
     })
   }
 
@@ -228,6 +233,7 @@ async function main() {
         passwordHash,
         officeId: user.officeId,
         role: user.role,
+        mustChangePassword: true,
       },
     })
   }
@@ -246,6 +252,7 @@ async function main() {
         passwordHash: officePasswordHash,
         officeId: unit.id,
         role: 'STAFF',
+        mustChangePassword: true,
       },
     })
   }
@@ -268,6 +275,7 @@ async function main() {
       officeId: (await prisma.office.findUnique({ where: { code: 'ICT' } }))?.id ?? null,
       role: 'SUPER_ADMIN',
       active: true,
+      mustChangePassword: true,
     },
   })
 
@@ -285,6 +293,7 @@ async function main() {
         passwordHash: schoolPasswordHash,
         officeId: schoolOffice.id,
         role: 'STAFF',
+        mustChangePassword: true,
       },
     })
   }

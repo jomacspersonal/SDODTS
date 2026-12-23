@@ -13,6 +13,7 @@
    - `JWT_SECRET="<long-random-secret>"`
    - `PORT=3000`
    - `NODE_ENV=production`
+   - `COOKIE_SECURE=true` (only when served over HTTPS; keep `false` for plain HTTP/LAN)
 3. Install and build:
    ```powershell
    npm install
@@ -20,18 +21,21 @@
    npm run db:deploy
    npm run build
    ```
-4. Start API (production):
+4. Start (production, single process serves API + built web):
    ```powershell
-   npm run start -w server
+   npm run start
    ```
-5. Serve web build (`web/dist`) via IIS/reverse proxy, or a static server. Proxy `/api` to `http://127.0.0.1:3000`.
+   The server serves `web/dist` and the API on the same port (`PORT`, default 3000).
+5. For LAN/office use, point users to `http://<server-ip>:3000`.
+   If you use IIS/reverse proxy + HTTPS, proxy `/` and `/api` to `http://127.0.0.1:3000` and set `COOKIE_SECURE=true`.
 
 ## 3) First-run security (important)
 - Change default passwords immediately.
-- The app now supports **forced password change** (`mustChangePassword`).
+- The app supports **forced password change** (`mustChangePassword`).
   - New users created by admin require password change.
   - Admin password resets require password change on next login.
-- Recommended: set `mustChangePassword=true` for all seeded/default accounts before go-live.
+- Before go-live, use **Admin → User logins → Force password change (all)** (or set `mustChangePassword=true` for seeded/default accounts).
+- Do **not** commit real `.env` files.
 
 ## 4) MySQL backup / restore
 ### Backup (manual)
@@ -50,20 +54,30 @@ mysql --host=127.0.0.1 --port=3307 --user=root -p < C:\backups\dts\dts-YYYYMMDD-
 - Keep at least 30 daily copies.
 - Test restore monthly (or before rollout).
 
-## 5) ARTA / Audit notes
+## 5) ARTA / Audit / routing notes
 - Audit logs are recorded for key document/admin actions (`audit_logs`).
-- ARTA SLA starter is enabled per document type (`slaDays`, calendar-day due date/status).
+- ARTA SLA is **working days** (Mon–Fri, excluding configured holidays), due at end of the due working day.
+- Load official holidays in **Admin → Holidays** (AOV can also manage holidays). Keep the holiday calendar updated yearly.
+- Companion documents (OBR, Voucher, IRS, Procurement docs, Payroll, etc.) are recorded under the same tracking number and do not create duplicate document counts.
+- SGOD/CID sub-units are attention-only (not routable DTS destinations); AOV sub-units remain routable for normal routing.
 - Before full ARTA reporting rollout, confirm:
   - SLA days per document type
   - start/pause/stop rules
   - official working-days/holiday policy
+  - breach-reason / compliance report requirements
 
 ## 6) Go-live QA checklist
 - Login as OSDS, CID, SGOD, school, admin/super admin.
 - School creates/submits document to OSDS.
 - OSDS routes (single + ACTION SLIP multi-destination).
+- ACTION SLIP for SGOD/CID/AOV: chief receives one DTS copy; selected sub-units appear as For/Attention.
+- Route with companion docs (e.g. Budget adds OBR, Accounting adds Voucher) and confirm they appear in history/print.
 - Destination receives, forwards, completes, archives.
-- Confirm overdue alerts and SLA badges.
+- Confirm overdue alerts and SLA badges (including holiday-aware due dates).
 - Confirm audit log entries are created.
-- Confirm password reset forces password change.
+- Confirm password reset / force-password-change works.
 - Confirm backup file is created and restore test works.
+
+## 7) Migration note
+- Fresh DB: use `npm run db:deploy`.
+- If cloning a DB that was previously synced with `db:push` (dev), check migration status before `db:deploy` to avoid duplicate-column errors; mark already-applied migrations as applied only when schema matches.

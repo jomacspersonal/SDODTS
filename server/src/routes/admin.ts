@@ -4,7 +4,22 @@ import { hashPassword, requireAuth, requireSuperAdmin } from '../auth.js'
 import { writeAuditLog } from '../audit.js'
 
 export const adminRouter = Router()
-adminRouter.use(requireAuth, requireSuperAdmin)
+adminRouter.use(requireAuth)
+
+async function canManageHolidays(req: any): Promise<boolean> {
+  const role = req.user?.role
+  if (role === 'SUPER_ADMIN' || role === 'ADMIN') return true
+  const officeId = req.user?.officeId
+  if (!officeId) return false
+  const office = await prisma.office.findUnique({ where: { id: officeId }, select: { code: true } })
+  return office?.code === 'AOV'
+}
+
+// All admin endpoints remain SUPER_ADMIN/ADMIN only, except holidays (AOV allowed).
+adminRouter.use((req, res, next) => {
+  if (req.path === '/holidays' || req.path.startsWith('/holidays/')) return next()
+  return requireSuperAdmin(req, res, next)
+})
 
 const userSelect = {
   id: true,
@@ -304,15 +319,26 @@ adminRouter.post('/users/:id/reset-password', async (req, res) => {
   res.json({ ok: true })
 })
 
+adminRouter.post('/users/force-password-change-all', async (req, res) => {
+  const result = await prisma.user.updateMany({
+    where: { active: true, mustChangePassword: false },
+    data: { mustChangePassword: true },
+  })
+  await writeAuditLog(prisma, req, { action: 'USERS_FORCE_PASSWORD_CHANGE_ALL', entityType: 'user', details: { updated: result.count } })
+  res.json({ ok: true, updated: result.count })
+})
+
 
 // ---- Holidays (for ARTA working-day SLA) ----
 
-adminRouter.get('/holidays', async (_req, res) => {
+adminRouter.get('/holidays', async (req, res) => {
+  if (!(await canManageHolidays(req))) { res.status(403).json({ error: 'Not allowed' }); return }
   const items = await (prisma as any).holiday.findMany({ orderBy: { date: 'asc' } })
   res.json({ items })
 })
 
 adminRouter.post('/holidays', async (req, res) => {
+  if (!(await canManageHolidays(req))) { res.status(403).json({ error: 'Not allowed' }); return }
   const name = asString(req.body?.name)
   const dateRaw = asString(req.body?.date)
   if (!name || !dateRaw) { res.status(400).json({ error: 'Holiday name and date are required' }); return }
@@ -324,6 +350,7 @@ adminRouter.post('/holidays', async (req, res) => {
 })
 
 adminRouter.delete('/holidays/:id', async (req, res) => {
+  if (!(await canManageHolidays(req))) { res.status(403).json({ error: 'Not allowed' }); return }
   const id = parseId(req.params.id)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const before = await (prisma as any).holiday.findUnique({ where: { id } })

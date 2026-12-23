@@ -94,7 +94,7 @@ export default function Layout() {
             <NavLink to="/reports" className={linkClass}>
               <BarChart3 size={16} /> Summary
             </NavLink>
-            {(user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN') && (
+            {(user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN' || user?.officeCode === 'AOV') && (
               <NavLink to="/admin" className={linkClass}>
                 <Settings size={16} /> Admin
               </NavLink>

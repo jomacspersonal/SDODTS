@@ -68,9 +68,10 @@ model User {
   office       Office?         @relation(fields: [officeId], references: [id])
   active       Boolean         @default(true)
   mustChangePassword Boolean   @default(false)
-  documents    Document[]      @relation("CreatedBy")
-  events       DocumentEvent[]
-  createdAt    DateTime        @default(now())
+  documents       Document[]             @relation("CreatedBy")
+  events          DocumentEvent[]
+  companionDocs   DocumentCompanionDoc[]
+  createdAt       DateTime               @default(now())
 
   @@map("users")
 }
@@ -97,6 +98,7 @@ model Document {
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
   events          DocumentEvent[]
+  companionDocs   DocumentCompanionDoc[]
 
   @@index([trackingNo])
   @@index([status])
@@ -122,6 +124,7 @@ model DocumentEvent {
   remarks      String?     @db.Text
   actedById    Int
   actedBy      User        @relation(fields: [actedById], references: [id])
+  companionDocs DocumentCompanionDoc[]
   createdAt    DateTime    @default(now())
 
   @@index([documentId, createdAt])
@@ -129,6 +132,30 @@ model DocumentEvent {
   @@index([action, toOfficeId])
   @@index([action, fromOfficeId])
   @@map("document_events")
+}
+
+/// Supporting / financial instruments recorded along a document's route
+/// (OBR, Voucher, IRS, Procurement docs, Payroll, etc.). These stay under the
+/// parent tracking number so report counts and SLA clocks are not duplicated.
+model DocumentCompanionDoc {
+  id          Int            @id @default(autoincrement())
+  documentId  Int
+  document    Document       @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  eventId     Int?
+  event       DocumentEvent? @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  kind        String         @db.VarChar(40)
+  customLabel String?        @db.VarChar(120)
+  referenceNo String?        @db.VarChar(80)
+  amount      Decimal?       @db.Decimal(15, 2)
+  docDate     DateTime?
+  notes       String?        @db.Text
+  createdById Int
+  createdBy   User           @relation(fields: [createdById], references: [id])
+  createdAt   DateTime       @default(now())
+
+  @@index([documentId, createdAt])
+  @@index([eventId])
+  @@map("document_companion_docs")
 }
 
 model DocumentType {

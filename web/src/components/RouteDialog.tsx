@@ -14,6 +14,8 @@ import {
 } from '../lib/constants'
 import { useOffices } from '../lib/hooks'
 import type { DocumentListItem, Office } from '../lib/types'
+import { CompanionDocsEditor, toCompanionPayload } from './CompanionDocs'
+import type { CompanionDocDraft } from '../lib/constants'
 
 const inputClass =
   'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-sky-500 focus:ring-2 focus:ring-sky-100'
@@ -110,6 +112,7 @@ export default function RouteDialog({
   // even though both route to the same office; copies are de-duplicated.
   const [selectedSlipKeys, setSelectedSlipKeys] = useState<string[]>([])
   const [selectedInstructions, setSelectedInstructions] = useState<string[]>([])
+  const [companionRows, setCompanionRows] = useState<CompanionDocDraft[]>([])
   const [remarks, setRemarks] = useState('')
   const [error, setError] = useState('')
 
@@ -133,6 +136,7 @@ export default function RouteDialog({
           body: JSON.stringify({
             toOfficeId: osdsOffice?.id,
             status: 'IN_TRANSIT',
+            companionDocs: toCompanionPayload(companionRows),
             remarks,
           }),
         })
@@ -145,6 +149,7 @@ export default function RouteDialog({
             status: WITH_INSTRUCTION,
             routes: selectedSlipOffices.map((office) => ({ toOfficeId: office.id })),
             instructions: selectedInstructions,
+            companionDocs: toCompanionPayload(companionRows),
             remarks,
           }),
         })
@@ -155,6 +160,7 @@ export default function RouteDialog({
         body: JSON.stringify({
           toOfficeId: Number(toOfficeId),
           status,
+          companionDocs: toCompanionPayload(companionRows),
           remarks,
         }),
       })
@@ -437,6 +443,12 @@ export default function RouteDialog({
               placeholder="Optional notes for the receiving office"
             />
           </label>
+
+          <CompanionDocsEditor
+            rows={companionRows}
+            onChange={setCompanionRows}
+            officeCode={doc.currentOffice?.code}
+          />
 
           {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
 

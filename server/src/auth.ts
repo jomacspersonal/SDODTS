@@ -11,6 +11,7 @@ export type SessionUser = {
   fullName: string
   role: string
   officeId: number | null
+  officeCode: string | null
   mustChangePassword: boolean
 }
 

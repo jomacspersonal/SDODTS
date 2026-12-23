@@ -74,6 +74,47 @@ export const RETURN_STATUS_OPTIONS = ROUTE_STATUS_OPTIONS
 
 export const WITH_INSTRUCTION = 'WITH_INSTRUCTION'
 
+/** Supporting / financial instruments attached along a document's route. */
+export const COMPANION_DOC_KINDS = [
+  { value: 'OBR', label: 'OBR (Obligation Request & Status)' },
+  { value: 'VOUCHER', label: 'Voucher / Disbursement Voucher' },
+  { value: 'IRS', label: 'IRS' },
+  { value: 'PROCUREMENT_DOCS', label: 'Procurement documents' },
+  { value: 'PAYROLL', label: 'Payroll' },
+  { value: 'OTHER', label: 'Other…' },
+] as const
+
+export type CompanionDocKind = (typeof COMPANION_DOC_KINDS)[number]['value']
+
+export function companionDocLabel(kind: string, customLabel?: string | null): string {
+  if (kind === 'OTHER') return customLabel || 'Other'
+  return COMPANION_DOC_KINDS.find((item) => item.value === kind)?.label ?? kind.replace(/_/g, ' ')
+}
+
+/** Smart default suggestion when an office records a companion document. */
+export const COMPANION_DOC_SUGGESTIONS: Record<string, CompanionDocKind[]> = {
+  BUDGET: ['OBR'],
+  ACCOUNTING: ['VOUCHER', 'PAYROLL'],
+  CASH: ['VOUCHER'],
+  PAYROLL: ['PAYROLL'],
+  SUPPLY: ['IRS'],
+  PROCUREMENT: ['PROCUREMENT_DOCS'],
+  AOV: ['PROCUREMENT_DOCS', 'IRS'],
+}
+
+export function suggestedCompanionKind(officeCode?: string | null): CompanionDocKind {
+  return COMPANION_DOC_SUGGESTIONS[officeCode ?? '']?.[0] ?? 'OBR'
+}
+
+export type CompanionDocDraft = {
+  kind: CompanionDocKind
+  customLabel: string
+  referenceNo: string
+  amount: string
+  docDate: string
+  notes: string
+}
+
 export type ActionSlipDestination = {
   /** Label printed on the ACTION SLIP. */
   label: string

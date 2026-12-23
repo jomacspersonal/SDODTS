@@ -6,6 +6,7 @@ import OfficeBadge from '../components/OfficeBadge'
 import RouteDialog from '../components/RouteDialog'
 import StatusBadge from '../components/StatusBadge'
 import SlaBadge from '../components/SlaBadge'
+import { CompanionDocBadge, CompanionDocsPanel, companionDocsForEvent } from '../components/CompanionDocs'
 import { useToast } from '../components/ToastProvider'
 import { useAuth } from '../auth/AuthProvider'
 import { api } from '../lib/api'
@@ -88,6 +89,12 @@ export default function DocumentDetailPage() {
     document.currentOfficeId !== null && document.currentOfficeId === (user?.officeId ?? -1)
   const canReceive = isMine && document.pendingReceipt && !isTerminal
   const canAct = isMine && !document.pendingReceipt && !isTerminal
+  const canAddCompanion =
+    !isTerminal &&
+    (canAct ||
+      document.currentOffice?.code === 'OSDS' ||
+      user?.role === 'ADMIN' ||
+      user?.role === 'SUPER_ADMIN')
   const actionLabel =
     document.currentOffice?.kind === 'SCHOOL'
       ? 'Submit to OSDS'
@@ -204,6 +211,17 @@ export default function DocumentDetailPage() {
         )}
       </div>
 
+      <div className="mt-4">
+        <CompanionDocsPanel
+          documentId={document.id}
+          docs={document.companionDocs ?? []}
+          canAdd={canAddCompanion}
+          officeCode={document.currentOffice?.code}
+          currentUserId={user?.id ?? -1}
+          isAdmin={user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN'}
+        />
+      </div>
+
       <div className="mt-4 grid gap-4 lg:grid-cols-[2fr_1fr]">
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="text-base font-semibold text-slate-900">Tracking history</h2>
@@ -264,6 +282,14 @@ export default function DocumentDetailPage() {
                 )}
 
                 {event.remarks && <p className="mt-2 text-sm text-slate-600">{event.remarks}</p>}
+
+                {companionDocsForEvent(document.companionDocs, event).length > 0 && (
+                  <div className="mt-2 space-y-1.5 border-l-2 border-emerald-200 pl-2.5">
+                    {companionDocsForEvent(document.companionDocs, event).map((doc) => (
+                      <CompanionDocBadge key={doc.id} doc={doc} />
+                    ))}
+                  </div>
+                )}
               </li>
             ))}
           </ol>

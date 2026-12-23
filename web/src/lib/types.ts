@@ -17,6 +17,7 @@ export type SessionUser = {
   fullName: string
   role: string
   officeId: number | null
+  officeCode?: string | null
   mustChangePassword?: boolean
 }
 
@@ -116,6 +117,21 @@ export type DocumentListItem = {
   destinations?: DocumentDestination[]
 }
 
+export type CompanionDoc = {
+  id: number
+  documentId: number
+  eventId: number | null
+  kind: string
+  customLabel: string | null
+  referenceNo: string | null
+  amount: string | null
+  docDate: string | null
+  notes: string | null
+  createdById: number
+  createdBy: UserRef
+  createdAt: string
+}
+
 export type DocumentEvent = {
   id: number
   documentId: number
@@ -137,6 +153,7 @@ export type RelatedCopy = { id: number; status: DocStatus; pendingReceipt: boole
 export type DocumentDetail = DocumentListItem & {
   events: DocumentEvent[]
   relatedCopies?: RelatedCopy[]
+  companionDocs?: CompanionDoc[]
 }
 
 export type DashboardSummary = {

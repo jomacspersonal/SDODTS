@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Printer } from 'lucide-react'
+import { PrintCompanionDocs, companionDocHeading, companionDocsForEvent } from '../components/CompanionDocs'
 import { api } from '../lib/api'
 import { fmtDateTime, fmtDuration, fmtMoney } from '../lib/format'
 import type { DocumentDetail } from '../lib/types'
@@ -14,7 +15,7 @@ export default function DocumentPrintPage() {
   const { id } = useParams<{ id: string }>()
   const { data: doc, isLoading, isError } = useQuery({
     queryKey: ['document', id],
-    queryFn: () => api<DocumentDetail>(`/documents/${id}`),
+    queryFn: async () => (await api<{ document: DocumentDetail }>(`/documents/${id}`)).document,
     enabled: Boolean(id),
   })
 
@@ -90,6 +91,34 @@ export default function DocumentPrintPage() {
             </div>
           )}
 
+          {(doc.companionDocs?.length ?? 0) > 0 && (
+            <div className="mt-6 border-t border-slate-300 pt-4">
+              <h2 className="text-sm font-semibold text-slate-900">Companion documents / requirements</h2>
+              <table className="mt-3 w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-300 text-left text-slate-600">
+                    <th className="py-2 pr-3 font-semibold">Document</th>
+                    <th className="py-2 pr-3 font-semibold">Reference no.</th>
+                    <th className="py-2 pr-3 font-semibold">Amount</th>
+                    <th className="py-2 pr-3 font-semibold">Date</th>
+                    <th className="py-2 font-semibold">Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(doc.companionDocs ?? []).map((c) => (
+                    <tr key={c.id} className="border-b border-slate-200 align-top text-slate-700">
+                      <td className="py-2 pr-3 font-medium text-emerald-800">{companionDocHeading(c)}</td>
+                      <td className="py-2 pr-3">{c.referenceNo || '-'}</td>
+                      <td className="py-2 pr-3">{c.amount == null ? '-' : fmtMoney(c.amount)}</td>
+                      <td className="py-2 pr-3 whitespace-nowrap">{c.docDate ? fmtDateTime(c.docDate) : '-'}</td>
+                      <td className="py-2">{c.notes || '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           <div className="mt-6 border-t border-slate-300 pt-4">
             <h2 className="text-sm font-semibold text-slate-900">Routing / Action History</h2>
             <div className="mt-3 overflow-x-auto">
@@ -120,6 +149,7 @@ export default function DocumentPrintPage() {
                         {Array.isArray(ev.instructions) && ev.instructions.length > 0 && (
                           <div className="mt-1 text-[11px] text-slate-500">Instructions: {ev.instructions.join(', ')}</div>
                         )}
+                        <PrintCompanionDocs docs={companionDocsForEvent(doc.companionDocs, ev)} />
                       </td>
                       <td className="py-2 pr-3 text-slate-700">{ev.remarks || '-'}</td>
                       <td className="py-2 text-slate-700">{ev.actedBy?.fullName || '-'}</td>

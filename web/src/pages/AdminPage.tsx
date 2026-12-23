@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Save, Trash2, KeyRound } from 'lucide-react'
 import { api } from '../lib/api'
+import { useAuth } from '../auth/AuthProvider'
 import { useToast } from '../components/ToastProvider'
 import type { AuditLogItem, DocumentTypeItem, ManagedUser, Office } from '../lib/types'
 
@@ -159,6 +160,10 @@ function UsersAdmin() {
   const { showToast } = useToast()
   const [form, setForm] = useState<UserForm>(emptyUser)
   const { data, isLoading } = useQuery({ queryKey: ['admin', 'users'], queryFn: () => api<{ users: ManagedUser[] }>('/admin/users') })
+  const forceAll = useMutation({
+    mutationFn: () => api<{ ok: boolean; updated: number }>('/admin/users/force-password-change-all', { method: 'POST' }),
+    onSuccess: (res) => { qc.invalidateQueries({ queryKey: ['admin', 'users'] }); showToast(`Forced password change for ${res.updated} account(s).`) },
+  })
   const { data: officesData } = useQuery({ queryKey: ['admin', 'offices'], queryFn: () => api<{ offices: Array<Office & { active: boolean }> }>('/admin/offices') })
   const offices = officesData?.offices ?? []
   const create = useMutation({
@@ -176,6 +181,10 @@ function UsersAdmin() {
   const users = data?.users ?? []
   return (
     <Section title="User logins">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+        <p className="text-xs text-amber-800">Before go-live, force all existing/default accounts to change password on next login.</p>
+        <button type="button" className={btnGhost} disabled={forceAll.isPending} onClick={() => { if (confirm('Force password change for all active accounts that have not changed password yet?')) forceAll.mutate() }}><KeyRound size={15} /> Force password change (all)</button>
+      </div>
       <form className="mb-4 grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-6" onSubmit={(e: FormEvent) => { e.preventDefault(); create.mutate() }}>
         <input className={input} placeholder="Username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
         <input className={`${input} sm:col-span-2`} placeholder="Full name" value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
@@ -303,25 +312,38 @@ function AuditLogAdmin() {
   )
 }
 export default function AdminPage() {
-  const [tab, setTab] = useState<Tab>('types')
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN'
+  const isAov = user?.officeCode === 'AOV'
+  const visibleTabs = isAdmin ? TABS : TABS.filter((t) => t.key === 'holidays')
+  const [tab, setTab] = useState<Tab>(isAdmin ? 'types' : 'holidays')
+
+  if (!isAdmin && !isAov) {
+    return <p className="text-sm text-slate-600">You do not have access to this page.</p>
+  }
+
   return (
     <div>
       <div className="mb-6">
         <h1 className="text-xl font-bold text-slate-900">System management</h1>
-        <p className="mt-1 text-sm text-slate-500">Manage document types, offices/routing destinations, and user logins.</p>
+        <p className="mt-1 text-sm text-slate-500">
+          {isAdmin
+            ? 'Manage document types, offices/routing destinations, user logins, and holidays.'
+            : 'Manage holiday calendar used for ARTA working-day SLA.'}
+        </p>
       </div>
       <div className="mb-4 flex flex-wrap gap-1.5">
-        {TABS.map((t) => (
+        {visibleTabs.map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)} className={`rounded-lg px-3 py-2 text-sm font-medium ${tab === t.key ? 'bg-sky-800 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-sky-50'}`}>
             {t.label}
           </button>
         ))}
       </div>
-      {tab === 'types' && <DocumentTypesAdmin />}
-      {tab === 'offices' && <OfficesAdmin />}
-      {tab === 'users' && <UsersAdmin />}
+      {isAdmin && tab === 'types' && <DocumentTypesAdmin />}
+      {isAdmin && tab === 'offices' && <OfficesAdmin />}
+      {isAdmin && tab === 'users' && <UsersAdmin />}
       {tab === 'holidays' && <HolidaysAdmin />}
-      {tab === 'audit' && <AuditLogAdmin />}
+      {isAdmin && tab === 'audit' && <AuditLogAdmin />}
     </div>
   )
 }

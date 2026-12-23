@@ -21,7 +21,7 @@ authRouter.post('/login', async (req, res) => {
     return
   }
 
-  const user = await prisma.user.findUnique({ where: { username } })
+  const user = await prisma.user.findUnique({ where: { username }, include: { office: { select: { code: true } } } })
   if (!user || !user.active) {
     res.status(401).json({ error: 'Invalid username or password' })
     return
@@ -39,6 +39,7 @@ authRouter.post('/login', async (req, res) => {
     fullName: user.fullName,
     role: user.role,
     officeId: user.officeId,
+    officeCode: (user as any).office?.code ?? null,
     mustChangePassword: user.mustChangePassword,
   }
 
@@ -52,7 +53,7 @@ authRouter.post('/logout', (_req, res) => {
 })
 
 authRouter.get('/me', requireAuth, async (req, res) => {
-  const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { id: true, username: true, fullName: true, role: true, officeId: true, mustChangePassword: true, active: true } })
+  const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { id: true, username: true, fullName: true, role: true, officeId: true, mustChangePassword: true, active: true, office: { select: { code: true } } } })
   if (!user || !user.active) {
     clearSessionCookie(res)
     res.status(401).json({ error: 'Not authenticated' })
@@ -64,6 +65,7 @@ authRouter.get('/me', requireAuth, async (req, res) => {
     fullName: user.fullName,
     role: user.role,
     officeId: user.officeId,
+    officeCode: (user as any).office?.code ?? null,
     mustChangePassword: user.mustChangePassword,
   }
   res.json({ user: session })
@@ -82,7 +84,7 @@ authRouter.post('/change-password', requireAuth, async (req, res) => {
     return
   }
 
-  const user = await prisma.user.findUnique({ where: { id: req.user!.id } })
+  const user = await prisma.user.findUnique({ where: { id: req.user!.id }, include: { office: { select: { code: true } } } })
   if (!user || !user.active) {
     res.status(401).json({ error: 'Not authenticated' })
     return
@@ -108,6 +110,7 @@ authRouter.post('/change-password', requireAuth, async (req, res) => {
     fullName: updated.fullName,
     role: updated.role,
     officeId: updated.officeId,
+    officeCode: (user as any).office?.code ?? null,
     mustChangePassword: updated.mustChangePassword,
   }
   setSessionCookie(res, signToken(session))

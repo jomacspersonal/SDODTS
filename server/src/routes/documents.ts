@@ -19,6 +19,11 @@ const listInclude = {
   _count: { select: { events: { where: { action: 'ROUTED' as const } } } },
 }
 
+const companionDocInclude = {
+  orderBy: { createdAt: 'asc' as const },
+  include: { createdBy: { select: userSelect } },
+}
+
 const detailInclude = {
   ...listInclude,
   events: {
@@ -29,7 +34,10 @@ const detailInclude = {
       actedBy: { select: userSelect },
     },
   },
+  companionDocs: companionDocInclude,
 }
+
+const COMPANION_DOC_KINDS = ['OBR', 'VOUCHER', 'IRS', 'PROCUREMENT_DOCS', 'PAYROLL', 'OTHER'] as const
 
 // Every division office routes a document with one of these outcomes.
 const ROUTE_STATUSES: DocStatus[] = [
@@ -72,6 +80,52 @@ function baseTrackingNo(trackingNo: string): string {
 
 function readInstructions(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.map((item) => String(item)).filter(Boolean) : []
+}
+
+type CompanionDocInput = {
+  kind: string
+  customLabel: string | null
+  referenceNo: string | null
+  amount: Prisma.Decimal | null
+  docDate: Date | null
+  notes: string | null
+}
+
+function readCompanionDocs(raw: unknown): CompanionDocInput[] | null {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) return null
+  const items = raw.slice(0, 20)
+  const out: CompanionDocInput[] = []
+  for (const entry of items) {
+    if (!entry || typeof entry !== 'object') return null
+    const row = entry as Record<string, unknown>
+    const kind = String(row.kind ?? '').trim().toUpperCase()
+    if (!COMPANION_DOC_KINDS.includes(kind as (typeof COMPANION_DOC_KINDS)[number])) return null
+    const customLabel = row.customLabel ? String(row.customLabel).trim().slice(0, 120) : null
+    if (kind === 'OTHER' && !customLabel) return null
+    const referenceNo = row.referenceNo ? String(row.referenceNo).trim().slice(0, 80) : null
+    const notes = row.notes ? String(row.notes).trim().slice(0, 1000) : null
+    const parsedAmount = parseValue(row.amount)
+    if (!parsedAmount.ok) return null
+    let docDate: Date | null = null
+    if (row.docDate) {
+      docDate = new Date(String(row.docDate))
+      if (Number.isNaN(docDate.getTime())) return null
+    }
+    out.push({
+      kind,
+      customLabel: kind === 'OTHER' ? customLabel : null,
+      referenceNo,
+      amount: parsedAmount.value,
+      docDate,
+      notes,
+    })
+  }
+  return out
+}
+
+function companionDocData(input: CompanionDocInput, documentId: number, eventId: number | null, createdById: number) {
+  return { ...input, documentId, eventId, createdById }
 }
 
 type WithOffice = { id: number; currentOfficeId: number | null; createdAt: Date }
@@ -419,8 +473,16 @@ documentsRouter.get('/:id', async (req, res) => {
     .filter((d, i, arr) => arr.findIndex((x) => x.id === d.id) === i)
     .sort((a, b) => (a.currentOffice?.code ?? '').localeCompare(b.currentOffice?.code ?? ''));
 
+  // Companion docs (OBR, Voucher, IRS, etc.) are recorded once under the
+  // tracking number; show the full chain on every shared-tracking copy.
+  const companionDocs = await prisma.documentCompanionDoc.findMany({
+    where: { document: { trackingNo: document.trackingNo } },
+    include: { createdBy: { select: userSelect } },
+    orderBy: { createdAt: 'asc' },
+  })
+
   const [enriched] = await attachArrivedAt([{ ...document, events }])
-  res.json({ document: { ...(enriched ?? { ...document, events }), relatedCopies } })
+  res.json({ document: { ...(enriched ?? { ...document, events }), relatedCopies, companionDocs } })
 })
 
 documentsRouter.patch('/:id', async (req, res) => {
@@ -565,6 +627,11 @@ documentsRouter.post('/:id/route', async (req, res) => {
   const fromOsds = doc.currentOffice?.code === 'OSDS'
   const fromSchool = doc.currentOffice?.kind === 'SCHOOL'
   const remarks = req.body?.remarks ? String(req.body.remarks).trim() : null
+  const companionDocs = readCompanionDocs(req.body?.companionDocs)
+  if (companionDocs === null) {
+    res.status(400).json({ error: 'Invalid companion documents' })
+    return
+  }
 
   // A school can only submit to OSDS; it never picks an outcome at this step.
   if (fromSchool) {
@@ -574,12 +641,12 @@ documentsRouter.post('/:id/route', async (req, res) => {
       return
     }
 
-    await prisma.$transaction([
-      prisma.document.update({
+    await prisma.$transaction(async (tx) => {
+      await tx.document.update({
         where: { id },
         data: { status: 'IN_TRANSIT', currentOfficeId: toOfficeId, pendingReceipt: true },
-      }),
-      prisma.documentEvent.create({
+      })
+      const event = await tx.documentEvent.create({
         data: {
           documentId: id,
           fromOfficeId: doc.currentOfficeId,
@@ -590,8 +657,13 @@ documentsRouter.post('/:id/route', async (req, res) => {
           remarks,
           actedById: user.id,
         },
-      }),
-    ])
+      })
+      for (const item of companionDocs) {
+        await tx.documentCompanionDoc.create({
+          data: companionDocData(item, id, event.id, user.id),
+        })
+      }
+    })
 
     res.json({ ok: true, created: [] })
     return
@@ -696,6 +768,7 @@ documentsRouter.post('/:id/route', async (req, res) => {
 
   const createdIds = await prisma.$transaction(async (tx) => {
     const copies: number[] = []
+    let firstEventId: number | null = null
 
     for (let index = 0; index < destinations.length; index += 1) {
       const route = destinations[index]
@@ -707,7 +780,7 @@ documentsRouter.post('/:id/route', async (req, res) => {
           where: { id },
           data: { status, currentOfficeId: route.toOfficeId, pendingReceipt: true },
         })
-        await tx.documentEvent.create({
+        const event = await tx.documentEvent.create({
           data: {
             documentId: id,
             fromOfficeId: doc.currentOfficeId,
@@ -720,6 +793,7 @@ documentsRouter.post('/:id/route', async (req, res) => {
             actedById: user.id,
           },
         })
+        firstEventId = event.id
       } else {
         // Every destination shares the original tracking number.
         const copy = await tx.document.create({
@@ -753,11 +827,98 @@ documentsRouter.post('/:id/route', async (req, res) => {
       }
     }
 
+    for (const item of companionDocs) {
+      await tx.documentCompanionDoc.create({
+        data: companionDocData(item, id, firstEventId, user.id),
+      })
+    }
+
     return copies
   })
 
-  await writeAuditLog(prisma, req, { action: 'DOCUMENT_ROUTED', entityType: 'document', entityId: doc.id, documentId: doc.id, trackingNo: doc.trackingNo, details: { status: (req.body as any)?.status, destinations: createdIds.length, remarks: (req.body as any)?.remarks ?? null } })
+  await writeAuditLog(prisma, req, { action: 'DOCUMENT_ROUTED', entityType: 'document', entityId: doc.id, documentId: doc.id, trackingNo: doc.trackingNo, details: { status: (req.body as any)?.status, destinations: createdIds.length, companionDocs: companionDocs.map((c) => c.kind), remarks: (req.body as any)?.remarks ?? null } })
   res.json({ ok: true, created: createdIds })
+})
+
+// Record a companion document (OBR, Voucher, IRS, etc.) while the document is
+// on hand, without routing it. This covers e.g. Accounting preparing a Voucher
+// after receiving the OBR from Budget.
+documentsRouter.post('/:id/companion-docs', async (req, res) => {
+  const id = parseId(req.params.id)
+  if (!id) {
+    res.status(400).json({ error: 'Invalid document id' })
+    return
+  }
+  const user = req.user!
+  const viewer = await getViewer(user)
+  const doc = await prisma.document.findFirst({
+    where: { AND: [{ id }, documentScope(viewer)] },
+  })
+  if (!doc) {
+    res.status(404).json({ error: 'Document not found' })
+    return
+  }
+  if (doc.status === 'COMPLETED' || doc.status === 'ARCHIVED') {
+    res.status(409).json({ error: 'Completed or archived documents cannot be updated' })
+    return
+  }
+  if (!viewer.seesAll && doc.currentOfficeId !== viewer.officeId) {
+    res.status(403).json({ error: 'This document is not currently with your office' })
+    return
+  }
+
+  const entry = readCompanionDocs([req.body ?? {}])
+  if (!entry || entry.length !== 1) {
+    res.status(400).json({ error: 'Invalid companion document' })
+    return
+  }
+
+  const created = await prisma.documentCompanionDoc.create({
+    data: companionDocData(entry[0], id, null, user.id),
+    include: { createdBy: { select: userSelect } },
+  })
+  await writeAuditLog(prisma, req, {
+    action: 'COMPANION_DOC_ADDED',
+    entityType: 'document',
+    entityId: doc.id,
+    documentId: doc.id,
+    trackingNo: doc.trackingNo,
+    details: { kind: created.kind, referenceNo: created.referenceNo, amount: created.amount?.toString() ?? null },
+  })
+  res.status(201).json({ companionDoc: created })
+})
+
+documentsRouter.delete('/:id/companion-docs/:companionId', async (req, res) => {
+  const id = parseId(req.params.id)
+  const companionId = parseId(req.params.companionId)
+  if (!id || !companionId) {
+    res.status(400).json({ error: 'Invalid id' })
+    return
+  }
+  const user = req.user!
+  const viewer = await getViewer(user)
+  const existing = await prisma.documentCompanionDoc.findFirst({
+    where: { id: companionId, documentId: id },
+    include: { document: { select: { trackingNo: true, status: true } } },
+  })
+  if (!existing) {
+    res.status(404).json({ error: 'Companion document not found' })
+    return
+  }
+  if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN' && existing.createdById !== user.id) {
+    res.status(403).json({ error: 'You can only remove entries you recorded' })
+    return
+  }
+  await prisma.documentCompanionDoc.delete({ where: { id: companionId } })
+  await writeAuditLog(prisma, req, {
+    action: 'COMPANION_DOC_REMOVED',
+    entityType: 'document',
+    entityId: id,
+    documentId: id,
+    trackingNo: existing.document.trackingNo,
+    details: { kind: existing.kind, referenceNo: existing.referenceNo },
+  })
+  res.json({ ok: true })
 })
 
 documentsRouter.post('/:id/receive', async (req, res) => {
