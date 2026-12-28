@@ -56,7 +56,7 @@ mysql --host=127.0.0.1 --port=3307 --user=root -p < C:\backups\dts\dts-YYYYMMDD-
 
 ## 5) ARTA / Audit / routing notes
 - Audit logs are recorded for key document/admin actions (`audit_logs`).
-- ARTA SLA is **working days** (Mon–Fri, excluding configured holidays), due at end of the due working day.
+- ARTA SLA is **working days** (Mon–Fri, excluding configured holidays), due at end of the due working day. SLA starts when the document is **routed/arrived** at the office (fallback: created). No pause/stop-clock rules yet (except weekends/holidays).
 - Load official holidays in **Admin → Holidays** (AOV can also manage holidays). Keep the holiday calendar updated yearly.
 - Companion documents (OBR, Voucher, IRS, Procurement docs, Payroll, etc.) are recorded under the same tracking number and do not create duplicate document counts.
 - SGOD/CID sub-units are attention-only (not routable DTS destinations); AOV sub-units remain routable for normal routing.
@@ -64,7 +64,8 @@ mysql --host=127.0.0.1 --port=3307 --user=root -p < C:\backups\dts\dts-YYYYMMDD-
   - SLA days per document type
   - start/pause/stop rules
   - official working-days/holiday policy
-  - breach-reason / compliance report requirements
+  - breach-reason workflow (not yet implemented)
+  - printable compliance report is available in Summary (verify totals/policy before audit use)
 
 ## 6) Go-live QA checklist
 - Login as OSDS, CID, SGOD, school, admin/super admin.

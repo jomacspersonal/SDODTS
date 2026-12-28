@@ -615,3 +615,85 @@ reportsRouter.get('/offices/:id/documents', async (req, res) => {
 
   res.json({ office, items, total, page, pageSize })
 })
+
+/**
+ * Printable ARTA/SLA compliance summary.
+ * SLA start = when document was routed/arrived at office (ROUTED event; CREATED fallback).
+ * No pause/stop rules (except weekends/holidays) for now.
+ */
+reportsRouter.get('/compliance', async (req, res) => {
+  const viewer = await getViewer(req.user!)
+  const currentYear = new Date().getFullYear()
+  const requestedYear = Number(req.query.year)
+  const year = Number.isInteger(requestedYear) && requestedYear >= 2000 && requestedYear <= 3000 ? requestedYear : currentYear
+
+  let officeId: number | null = null
+  if (!viewer.seesAll) officeId = viewer.officeId
+  else if (req.query.officeId) officeId = parseId(String(req.query.officeId))
+
+  const offices = await prisma.office.findMany({
+    where: { ...(viewer.seesAll ? { kind: 'DIVISION_OFFICE' } : { id: viewer.officeId ?? -1 }) },
+    select: officeSelect,
+    orderBy: [{ code: 'asc' }],
+  })
+  const officeIds = officeId ? [officeId] : offices.map((o) => o.id)
+
+  // Routed arrivals in selected year (SLA start point)
+  const arrivals = await prisma.documentEvent.findMany({
+    where: {
+      action: { in: ['ROUTED', 'CREATED'] },
+      toOfficeId: { in: officeIds.length ? officeIds : [-1] },
+      createdAt: { gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) },
+    },
+    select: { documentId: true, toOfficeId: true, action: true, createdAt: true },
+    orderBy: { createdAt: 'desc' },
+  })
+  // keep latest arrival per document+office, prefer ROUTED over CREATED
+  const arrivalMap = new Map<string, Date>()
+  for (const a of arrivals) {
+    if (!a.toOfficeId) continue
+    const key = a.documentId + ':' + a.toOfficeId
+    if (!arrivalMap.has(key)) arrivalMap.set(key, a.createdAt)
+  }
+
+  const docIds = [...new Set(arrivals.map((a) => a.documentId))]
+  const docs = docIds.length ? await prisma.document.findMany({
+    where: { id: { in: docIds } },
+    select: { id: true, trackingNo: true, docType: true, status: true, completedAt: true, archivedAt: true, currentOfficeId: true, pendingReceipt: true, createdAt: true },
+  }) : []
+  const docMap = new Map(docs.map((d) => [d.id, d]))
+
+  const docTypes = [...new Set(docs.map((d) => d.docType).filter((v): v is string => Boolean(v)))]
+  const slaRows = docTypes.length ? await prisma.documentType.findMany({ where: { name: { in: docTypes } }, select: { name: true, slaDays: true } }) : []
+  const slaMap = new Map(slaRows.map((r) => [r.name, r.slaDays]))
+  const holidays = await (prisma as any).holiday.findMany({ select: { date: true } }).catch(() => [])
+  const holidaySet = new Set((holidays as Array<{ date: Date }>).map((h) => { const d = new Date(h.date); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0') }))
+
+  // Minimal working-day diff (end of day due) matching server/src/sla.ts
+  function isWork(d: Date) { const dow=d.getDay(); if(dow===0||dow===6) return false; const ymd=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); return !holidaySet.has(ymd); }
+  function addWorkDays(start: Date, days: number) { const d=new Date(start); d.setHours(0,0,0,0); let rem=Math.max(0,Math.floor(days)); while(rem>0){ d.setDate(d.getDate()+1); if(isWork(d)) rem--; } d.setHours(23,59,59,999); return d; }
+
+  type Row = { officeId:number; code:string; name:string; received:number; completedOnTime:number; completedLate:number; pendingOnTime:number; pendingOverdue:number; noSla:number }
+  const byOffice = new Map<number, Row>()
+  for (const o of offices.filter((x)=>officeIds.includes(x.id))) byOffice.set(o.id, { officeId:o.id, code:o.code, name:o.name, received:0, completedOnTime:0, completedLate:0, pendingOnTime:0, pendingOverdue:0, noSla:0 })
+
+  for (const [key, arrivedAt] of arrivalMap.entries()) {
+    const [docIdStr, officeIdStr] = key.split(':')
+    const docId = Number(docIdStr); const oid = Number(officeIdStr)
+    const row = byOffice.get(oid); if (!row) continue
+    const doc = docMap.get(docId); if (!doc) continue
+    row.received += 1
+    const slaDays = doc.docType ? (slaMap.get(doc.docType) ?? null) : null
+    if (!slaDays) { row.noSla += 1; continue }
+    const due = addWorkDays(new Date(arrivedAt), slaDays)
+    const done = doc.status === 'COMPLETED' || doc.status === 'ARCHIVED' || doc.completedAt || doc.archivedAt
+    const end = doc.completedAt ? new Date(doc.completedAt) : doc.archivedAt ? new Date(doc.archivedAt) : new Date()
+    const late = end.getTime() > due.getTime()
+    if (done) { if (late) row.completedLate += 1; else row.completedOnTime += 1 }
+    else { if (late) row.pendingOverdue += 1; else row.pendingOnTime += 1 }
+  }
+
+  const rows = [...byOffice.values()].sort((a,b)=>a.code.localeCompare(b.code))
+  const totals = rows.reduce((acc,r)=>{ acc.received+=r.received; acc.completedOnTime+=r.completedOnTime; acc.completedLate+=r.completedLate; acc.pendingOnTime+=r.pendingOnTime; acc.pendingOverdue+=r.pendingOverdue; acc.noSla+=r.noSla; return acc; }, {received:0,completedOnTime:0,completedLate:0,pendingOnTime:0,pendingOverdue:0,noSla:0})
+  res.json({ year, seesAll: viewer.seesAll, officeId, rows, totals, note: 'SLA starts when routed/arrived. Clock excludes weekends and configured holidays. No pause/stop rules applied.' })
+})

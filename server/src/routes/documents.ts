@@ -148,10 +148,12 @@ async function attachArrivedAt<T extends WithOffice & { docType?: string | null;
   }))
   const slaMap = new Map(slaRows.map((r) => [r.name, r.slaDays]))
   return items.map((item) => {
+    // SLA starts when the document is routed/arrived at the current office.
+    // Prefer ROUTED event; fall back to CREATED event at that office, then createdAt.
     const match = events.find((event) => event.documentId === item.id && event.toOfficeId === item.currentOfficeId)
     const arrivedAt = (match?.createdAt ?? item.createdAt).toISOString()
     const sla = computeSla({
-      docDate: item.docDate,
+      docDate: arrivedAt,
       createdAt: item.createdAt,
       completedAt: item.completedAt ?? null,
       archivedAt: item.archivedAt ?? null,

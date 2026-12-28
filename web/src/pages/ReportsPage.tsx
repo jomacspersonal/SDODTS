@@ -89,6 +89,73 @@ function OfficeTypeBreakdown({ officeId, received, routed }: { officeId: number;
   )
 }
 
+
+function ComplianceReport() {
+  const [year, setYear] = useState(new Date().getFullYear())
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['reports','compliance',year],
+    queryFn: () => api<any>(`/reports/compliance?year=${year}`),
+  })
+  const rows = data?.rows ?? []
+  const totals = data?.totals
+  return (
+    <section className="mb-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm print:border-0 print:shadow-none">
+      <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:p-5 sm:flex-row sm:items-end sm:justify-between print:border-b print:p-0 print:pb-2">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">ARTA / SLA compliance report</h2>
+          <p className="mt-1 text-sm text-slate-500">SLA starts when routed/arrived. Excludes weekends and configured holidays. No pause/stop rules applied.</p>
+        </div>
+        <div className="flex items-center gap-2 print:hidden">
+          <label className="text-sm text-slate-600">Year</label>
+          <input type="number" value={year} onChange={(e)=>setYear(Number(e.target.value)||new Date().getFullYear())} className="w-28 rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+          <button onClick={()=>window.print()} className="rounded-lg bg-sky-800 px-3 py-2 text-sm font-medium text-white hover:bg-sky-900">Print</button>
+        </div>
+      </div>
+      {isLoading && <p className="p-4 text-sm text-slate-500">Loading...</p>}
+      {error && <p className="p-4 text-sm text-red-600">Failed to load compliance report.</p>}
+      {!isLoading && !error && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-sm">
+            <thead className="bg-slate-800 text-white">
+              <tr>
+                {['Office','Received','Completed on time','Completed late','Pending on time','Pending overdue','No SLA'].map((h,i)=> (
+                  <th key={h} className={`px-3 py-3 text-xs font-semibold uppercase tracking-wider ${i===0?'text-left':'text-right'}`}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r:any, idx:number)=> (
+                <tr key={r.officeId} className={idx%2===0?'bg-white':'bg-slate-50'}>
+                  <td className="border-b border-slate-100 px-3 py-2.5 font-medium text-slate-700">{r.code} <span className="font-normal text-slate-500">- {r.name}</span></td>
+                  <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums">{r.received}</td>
+                  <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums text-emerald-700">{r.completedOnTime}</td>
+                  <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums text-rose-700">{r.completedLate}</td>
+                  <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums">{r.pendingOnTime}</td>
+                  <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums text-amber-700">{r.pendingOverdue}</td>
+                  <td className="border-b border-slate-100 px-3 py-2.5 text-right tabular-nums text-slate-500">{r.noSla}</td>
+                </tr>
+              ))}
+              {rows.length===0 && <tr><td colSpan={7} className="px-3 py-4 text-sm text-slate-500">No routed/received records for this year.</td></tr>}
+            </tbody>
+            {totals && (
+              <tfoot className="bg-slate-100 font-semibold text-slate-800">
+                <tr>
+                  <td className="px-3 py-3">Total</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{totals.received}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-emerald-700">{totals.completedOnTime}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-rose-700">{totals.completedLate}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{totals.pendingOnTime}</td>
+                  <td className="px-3 py-3 text-right tabular-nums text-amber-700">{totals.pendingOverdue}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{totals.noSla}</td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
 export default function ReportsPage() {
   const [kind, setKind] = useState<KindFilter>('DIVISION_OFFICE')
   const [expanded, setExpanded] = useState<number | null>(null)
@@ -197,6 +264,8 @@ export default function ReportsPage() {
           </div>
         </section>
       )}
+
+      <ComplianceReport />
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:p-5 lg:flex-row lg:items-end lg:justify-between">
